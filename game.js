@@ -106,14 +106,40 @@ const GOALS = [
   { id: 'c5000',  txt: 'Atteindre 5 000 clients',           cur: () => S.users,        goal: 5000,    reward: 80000 },
   { id: 'req1m',  txt: 'Traiter 1 million de requêtes',     cur: () => S.processed,    goal: 1e6,     reward: 250000 },
 ];
-function sfx() {}
+// ---------- Sons (synthétisés, aucun fichier) et vibrations ----------
+const OPTS = (() => { try { return { sound: true, vibe: true, ...JSON.parse(localStorage.getItem('surchauffe-opts') || '{}') }; } catch { return { sound: true, vibe: true }; } })();
+const saveOpts = () => { try { localStorage.setItem('surchauffe-opts', JSON.stringify(OPTS)); } catch {} };
+let actx = null;
+function tone(freq, dur, type = 'sine', vol = 0.08, when = 0, slide = 0) {
+  const t = actx.currentTime + when, o = actx.createOscillator(), g = actx.createGain();
+  o.type = type; o.frequency.setValueAtTime(freq, t); if (slide) o.frequency.exponentialRampToValueAtTime(freq * slide, t + dur);
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g); g.connect(actx.destination); o.start(t); o.stop(t + dur + 0.02);
+}
+const SFX = {
+  buy:   () => { tone(660, 0.08, 'triangle'); tone(990, 0.12, 'triangle', 0.07, 0.07); },
+  goal:  () => { [523, 659, 784, 1047].forEach((f, i) => tone(f, 0.18, 'triangle', 0.07, i * 0.09)); },
+  offer: () => { tone(880, 0.1, 'sine', 0.06); tone(1175, 0.16, 'sine', 0.06, 0.1); },
+  alarm: () => { for (let i = 0; i < 3; i++) tone(440, 0.12, 'square', 0.04, i * 0.18, 0.8); },
+  crash: () => { tone(220, 0.5, 'sawtooth', 0.06, 0, 0.4); },
+  trip:  () => { tone(120, 0.35, 'square', 0.07, 0, 0.5); tone(80, 0.4, 'sawtooth', 0.05, 0.05); },
+  tap:   () => { tone(1400, 0.03, 'sine', 0.025); },
+};
+const VIBES = { alarm: [80, 60, 80], crash: [200], trip: [120, 80, 200], goal: [40, 40, 40], offer: [30] };
+function sfx(name) {
+  if (catchup) return;                                   // pas de bruit pendant le rattrapage hors ligne
+  if (OPTS.sound && actx && SFX[name]) { try { SFX[name](); } catch {} }
+  if (OPTS.vibe && VIBES[name] && navigator.vibrate) navigator.vibrate(VIBES[name]);
+}
+// le son ne peut démarrer qu'après un premier toucher de l'écran
+document.addEventListener('pointerdown', () => { if (!actx) { try { actx = new (window.AudioContext || window.webkitAudioContext)(); } catch {} } else if (actx.state === 'suspended') actx.resume(); }, { capture: true });
 let goalAcc = 0;
 function checkGoals(dt) {
   if ((goalAcc += dt) < 1) return; goalAcc = 0;
   for (const g of GOALS) {
     if (S.goalsDone.includes(g.id) || g.cur() < g.goal) continue;
     S.goalsDone.push(g.id); S.money += g.reward;
-    S.banner = { txt: `OBJECTIF : ${g.txt.toUpperCase()} · +${fmtN(g.reward)} $`, life: 3.5 };
+    S.banner = { txt: `OBJECTIF : ${g.txt.toUpperCase()} · +${fmtN(g.reward)} $`, life: 3.5 }; sfx('goal');
   }
 }
 function expandRoom() {
@@ -276,7 +302,7 @@ function stepEvents(dt) {
     const pool = E.pool.filter(e => S.users >= e.users && (e.type !== 'fan' || S.fans.length));
     const e = pool[Math.floor(Math.random() * pool.length)];
     S.pending = { ...e, at: S.nextEvent };
-    S.banner = { txt: `DANS ${CFG.eventWarn} s : ${EVENT_TXT[e.type]}`, life: CFG.eventWarn, bad: true };
+    S.banner = { txt: `DANS ${CFG.eventWarn} s : ${EVENT_TXT[e.type]}`, life: CFG.eventWarn, bad: true }; sfx('alarm');
   }
   if (S.pending && S.t >= S.pending.at) {
     startEvent(S.pending); S.pending = null;
@@ -368,6 +394,7 @@ function trip(reason, auto = false) {
   const P = S.power;
   P.tripped = true; P.overload = 0; P.autoClear = auto; P.trippedFor = 0;
   if (!auto) S.stats.trips++;
+  sfx('trip');
   // le site tombe : tout ce qui était en route est perdu (compté, mais la pénalité passe par le temps hors ligne)
   let dropped = S.inbound.length + S.lbBuffer.length + S.outbound.length;
   S.servers.forEach(sv => { if (!sv) return; dropped += sv.cores.length + sv.queue.length; sv.cores = []; sv.queue = []; sv.incoming = 0; });
@@ -536,7 +563,7 @@ function step(dt) {
       return;
     }
     if (t >= CFG.heat.crash) {               // arrêt d'urgence
-      sv.crashed = CFG.heat.crashTime; S.stats.crashes++;
+      sv.crashed = CFG.heat.crashTime; S.stats.crashes++; sfx('crash');
       sv.cores.forEach(() => loseRequest(x, y));
       sv.cores = [];
       popups.push({ x, y: y - 0.3, txt: 'SURCHAUFFE !', life: 1.6, bad: true });
@@ -902,8 +929,8 @@ $('info-actions').addEventListener('click', e => {
 });
 
 function buy(price) {
-  if (S.money < price) { S.banner = { txt: `IL FAUT ${price} $`, life: 1.5, bad: true }; return false; }
-  S.money -= price; return true;
+  if (S.money < price) { S.banner = { txt: `IL FAUT ${fmtN(price)} $`, life: 1.5, bad: true }; return false; }
+  S.money -= price; sfx('buy'); return true;
 }
 function sell(list, item, price) {
   list.splice(list.indexOf(item), 1);
@@ -1084,7 +1111,9 @@ function renderMenu() {
     ];
     html = `<table>${rows.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</table>`;
   } else {
-    html = `<p class="opt">Sauvegarde automatique toutes les 5 s sur ce téléphone.<br>Ton usine continue de tourner quand le jeu est fermé.</p>` +
+    html = `<div class="row2 toggles"><button data-opt="sound" class="${OPTS.sound ? '' : 'ghost'}">SONS : ${OPTS.sound ? 'OUI' : 'NON'}</button>` +
+      `<button data-opt="vibe" class="${OPTS.vibe ? '' : 'ghost'}">VIBRATIONS : ${OPTS.vibe ? 'OUI' : 'NON'}</button></div>` +
+      `<p class="opt">Sauvegarde automatique toutes les 5 s sur ce téléphone.<br>Ton usine continue de tourner quand le jeu est fermé.</p>` +
       `<button id="btn-reset" class="danger">${resetArmed > Date.now() ? 'TOUCHE ENCORE POUR CONFIRMER' : 'RECOMMENCER À ZÉRO'}</button>`;
   }
   const body = $('menu-body');
@@ -1095,6 +1124,7 @@ $('menu-close').addEventListener('click', () => { menuOpen = false; $('menu').cl
 $('menu-tabs').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { menuTab = b.dataset.tab; renderMenu(); } });
 $('menu-body').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b || b.disabled) return;
+  if (b.dataset.opt) { OPTS[b.dataset.opt] = !OPTS[b.dataset.opt]; saveOpts(); sfx('tap'); }
   if (b.dataset.room) expandRoom();
   if (b.dataset.k && S.contract && S.contract.state === 'offer') {
     if (b.dataset.k === 'yes') { S.contract.state = 'active'; S.banner = { txt: `CONTRAT SIGNÉ AVEC ${S.contract.name.toUpperCase()}`, life: 3 }; }

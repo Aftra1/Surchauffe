@@ -108,3 +108,5 @@ body { display: flex; flex-direction: column; gap: 8px; padding: calc(env(safe-a
 .row2 button { font: inherit; font-size: 12px; font-weight: 800; border: 0; border-radius: 8px; padding: 10px; background: var(--accent-green); color: var(--room-bg); }
 .row2 button.ghost { background: transparent; color: var(--text); box-shadow: inset 0 0 0 1px #3B5088; }
 .warn { color: var(--accent-red); }
+
+.toggles { margin-bottom: 12px; }
