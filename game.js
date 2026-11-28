@@ -661,6 +661,7 @@ function step(dt) {
   for (const q of S.outbound) { q.d += CFG.travelSpeed * dt; q.age += dt; }
   for (const q of S.outbound.filter(q => q.d >= LEN_OUT[q.target])) {
     const sv = S.servers[q.target];
+    if (!sv) { loseRequest(SLOTS[q.target].c + 0.5, SLOTS[q.target].r); continue; }   // serveur vendu entre-temps
     sv.incoming--; sv.queue.push(q);
   }
   S.outbound = S.outbound.filter(q => q.d < LEN_OUT[q.target]);
@@ -1103,6 +1104,7 @@ function setInfo(text, actions = []) {
   if (key === actionsKey) return;
   actionsKey = key;
   $('info-actions').classList.toggle('compact', actions.length >= 3);
+  $('info-actions').classList.toggle('grid4', actions.length >= 4);
   $('info-actions').innerHTML = actions.map((a, i) =>
     `<button data-i="${i}" class="${a.tone || ''}" ${a.disabled ? 'disabled' : ''}>${a.label}${a.sub ? `<small>${a.sub}</small>` : ''}</button>`).join('');
 }
@@ -1123,7 +1125,11 @@ function sell(list, item, price) {
 }
 
 function slotPrice(i, kind) { return Math.round(CFG.slotPrices[i] * KINDS[kind].mult) || (kind === 'std' ? 0 : Math.round(300 * KINDS[kind].mult)); }
+const convertCost = (i, k) => Math.max(150, Math.round(slotPrice(i, k) * 0.3));
+const serverValue = (i, sv) => Math.round(slotPrice(i, sv.kind || 'std') * CFG.sellRatio);
+const MOVABLE = ['fan', 'ups', 'ac', 'solar', 'cache'];
 function infoFor(sel) {
+  if (S.moving) return [`DÉPLACEMENT\nTouche une case vide du sol\npour y poser l'équipement.`, [{ label: 'ANNULER', tone: 'ghost', run: () => { S.moving = null; } }]];
   const P = S.power;
   if (S.slotSel != null) {
     const i = S.slotSel, c = SLOTS[i].c, r = SLOTS[i].r;
@@ -1158,12 +1164,27 @@ function infoFor(sel) {
     const state = sv.broken ? 'EN PANNE' : sv.off ? 'ÉTEINT' : P.tripped ? 'HORS TENSION' : sv.crashed > 0 ? `ARRÊT D'URGENCE (${Math.ceil(sv.crashed)} s)` : sv.throttled ? 'BRIDÉ : trop chaud, il refroidit' : f < 1 ? `RALENTI ×${f}` : 'OK';
     const wr = Math.round(sv.wear || 0), rc = repairCost(sv, sel);
     const fix = sv.broken || wr >= 20 ? { label: sv.broken ? 'RÉPARER' : 'ENTRETIEN', sub: `${fmtN(rc)} $`, tone: sv.broken || wr >= CFG.wear.warn ? 'danger' : '', disabled: S.money < rc, run: () => { repair(sv, sel); save(); } } : null;
+    if (S.srvMore === sel) {                 // 2e page : changer de type / vendre
+      const kinds = Object.keys(KINDS).filter(k => k !== (sv.kind || 'std') && (!KINDS[k].unlock || typeUnlocked(KINDS[k].unlock)));
+      const acts = kinds.map(k => ({ label: `→ ${KINDS[k].name.toUpperCase()}`, sub: `${fmtN(convertCost(sel, k))} $`, disabled: S.money < convertCost(sel, k), run: () => {
+        if (!buy(convertCost(sel, k))) return;
+        sv.kind = k; const ok = q => kindOf(sv).accepts(q.type || 'web');
+        sv.queue = sv.queue.filter(q => ok(q) || (loseRequest(SLOTS[sel].c + 0.5, SLOTS[sel].r), false));
+        popups.push({ x: SLOTS[sel].c + 0.5, y: SLOTS[sel].r - 0.1, txt: KINDS[k].name.toUpperCase(), life: 1.2 }); S.srvMore = null; save(); } }));
+      if (srvCount() > 1) acts.push({ label: 'VENDRE', sub: `+${fmtN(serverValue(sel, sv))} $`, tone: 'danger', run: () => {
+        [...sv.cores, ...sv.queue].forEach(() => loseRequest(SLOTS[sel].c + 0.5, SLOTS[sel].r));
+        S.outbound = S.outbound.filter(q => q.target !== sel || (loseRequest(SLOTS[sel].c + 0.5, SLOTS[sel].r), false));
+        S.money += serverValue(sel, sv); S.servers[sel] = null; S.selected = null; S.srvMore = null; save(); } });
+      acts.push({ label: 'RETOUR', tone: 'ghost', run: () => { S.srvMore = null; } });
+      return [`SRV ${sel + 1} — changer de type ou vendre\nLe niveau et l'usure sont gardés.\nVendre rend ${Math.round(CFG.sellRatio * 100)} % du prix de l'emplacement.`, acts];
+    }
     return [`SRV ${sel + 1} ${kindOf(sv).name} · niv. ${sv.level || 1} — ${Math.round(t)} °C\n${state} · usure ${wr} %${sv.broken ? ` · ${lvl('tech') ? 'technicien' : 'support'} dans ${Math.max(0, Math.ceil((lvl('tech') ? CFG.wear.techDelay : CFG.wear.support) - (sv.brokenFor || 0)))} s` : ''}\nFile ${sv.queue.length}/${queueN()} · ${fmtW(serverWatts(sv))}`,
       [fix, (sv.level || 1) < CFG.serverLevel.max ? { label: `NIVEAU ${(sv.level || 1) + 1}`, sub: `${fmtN(levelCost(sv))} $`, disabled: S.money < levelCost(sv),
          run: () => { const p = levelCost(sv); if (buy(p)) { sv.level = (sv.level || 1) + 1; popups.push({ x: SLOTS[sel].c + 0.5, y: SLOTS[sel].r - 0.1, txt: `NIVEAU ${sv.level} !`, life: 1.2 }); save(); } } } : null,
        { label: sv.off ? 'ALLUMER' : 'ÉTEINDRE', tone: sv.off ? '' : 'ghost', run: () => {
         if (!sv.off) { [...sv.cores, ...sv.queue].forEach(() => loseRequest(SLOTS[sel].c + 0.5, SLOTS[sel].r)); sv.cores = []; sv.queue = []; }
-        sv.off = !sv.off; } }].filter(Boolean)];
+        sv.off = !sv.off; } },
+       { label: '⋯', tone: 'ghost', run: () => { S.srvMore = sel; } }].filter(Boolean)];
   }
   if (sel && sel.kind === 'fan' && sel.blocked) return [`VENTILATEUR BOUCHÉ !\nIl ne refroidit plus.\nTouche-le pour le nettoyer.`,
     [{ label: 'NETTOYER', tone: 'danger', run: () => cleanFan(sel) }]];
@@ -1213,6 +1234,9 @@ function updateHud() {
   $('g-power-txt').textContent = P.tripped && P.autoClear ? 'COUPURE' : P.tripped ? 'DISJONCTÉ' : P.outage > 0 ? (P.onUps ? 'ONDULEUR' : 'COUPURE') : `${Math.round(P.demand)}/${sup} W`;
 
   const [text, actions] = infoFor(S.selected);
+  const eq = S.selected;
+  if (!S.moving && eq && typeof eq === 'object' && MOVABLE.includes(eq.kind) && !(eq.kind === 'fan' && eq.blocked))
+    actions.splice(Math.max(0, actions.length - 1), 0, { label: 'DÉPLACER', tone: 'ghost', run: () => { S.moving = eq; } });
   setInfo(text, actions);
 }
 
@@ -1222,7 +1246,15 @@ canvas.addEventListener('pointerdown', e => {
   const rc = canvas.getBoundingClientRect();
   const px = e.clientX - rc.left, py = e.clientY - rc.top;
   const c = Math.floor((px - offX) / cell), r = Math.floor((py - offY) / cell);
-  S.build = null; S.slotSel = null;
+  if (S.srvMore != null && S.selected !== S.srvMore) S.srvMore = null;
+  if (S.moving) {                                   // on pose l'équipement déplacé
+    const m = S.moving; S.moving = null;
+    if (c >= 0 && r >= 0 && c < CFG.cols && r < ROWS() && !isReserved(c, r) && !occupied(c, r)) {
+      m.c = c; m.r = r; S.selected = m; burst(c + 0.5, r + 0.5, C.cyan); save();
+    }
+    return;
+  }
+  S.build = null; S.slotSel = null; S.srvMore = null;
   if (c < 0 || r < 0 || c >= CFG.cols || r >= ROWS()) { S.selected = null; return; }
   if (r === panel.r && c >= panel.c && c < panel.c + panel.w) { S.selected = 'panel'; return; }
   if (r === firewall.r && c >= firewall.c && c < firewall.c + firewall.w) { S.selected = 'firewall'; return; }

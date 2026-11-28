@@ -186,3 +186,7 @@ body { display: flex; flex-direction: column; gap: 8px; padding: calc(env(safe-a
 #ov-prog[hidden] { display: none; }
 #ov-prog-bar { height: 100%; width: 0; background: linear-gradient(90deg, var(--accent-cyan), var(--accent-green)); box-shadow: 0 0 10px rgba(0,220,255,.5); transition: width .1s linear; }
 #ov-goals .cnt { color: var(--accent-amber); font-weight: 800; }
+#info-actions.grid4 { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; align-content: center; }
+#info-actions.grid4 button { min-width: 0; padding: 5px 7px; font-size: 10px; letter-spacing: .3px; gap: 4px; }
+#info-actions.grid4 button small { font-size: 9px; }
+#info:has(#info-actions.grid4) #info-text { font-size: 11px; line-height: 1.45; }
