@@ -13,7 +13,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=30">
+<link rel="stylesheet" href="style.css?v=31">
 </head>
 <body>
   <header id="hud">
@@ -39,13 +39,13 @@
     <div class="panel">
       <h1 id="ov-title">SURCHAUFFE</h1>
       <div id="ov-stars" hidden></div>
-      <ul id="ov-goals" hidden></ul>
       <p id="ov-text">Tu montes ton petit hébergeur à partir de rien.
 Sers bien les requêtes : tes clients en parlent et d'autres arrivent.
 Achète du matériel, débloque des améliorations dans le menu,
 et garde tout au frais et alimenté.
 
 Le jeu se sauvegarde tout seul, et ton usine continue de tourner quand il est fermé.</p>
+      <ul id="ov-goals" hidden></ul>
       <input id="ov-name" maxlength="24" placeholder="Nom de ton entreprise" autocomplete="off" hidden>
       <button id="ov-btn">COMMENCER</button>
     </div>
@@ -66,7 +66,7 @@ Le jeu se sauvegarde tout seul, et ton usine continue de tourner quand il est fe
     </div>
   </div>
 
-  <script src="game.js?v=30"></script>
+  <script src="game.js?v=31"></script>
   <script>
     if ('serviceWorker' in navigator) {
       // Quand une nouvelle version du jeu est installée, on recharge une fois pour l'utiliser en entier

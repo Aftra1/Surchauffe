@@ -28,7 +28,7 @@ const CFG = {
     speed1: 0.7, speed2: 0.4,          // vitesse de traitement au-dessus de slow1 / slow2
     crashTime: 15,        // secondes d'arrêt d'urgence
   },
-  wear: { full: 0.09, idle: 0.3, hotFrom: 45, hotSpan: 15, warn: 70, repair: 60, repairPct: 0.08, techDelay: 30 }, // usure %/s à pleine charge (≈ 3 jours de jeu)
+  wear: { full: 0.03, support: 90, idle: 0.3, hotFrom: 45, hotSpan: 15, warn: 70, repair: 60, repairPct: 0.08, techDelay: 30 }, // usure %/s à pleine charge (≈ 9 jours de jeu) · le support répare tout seul une panne après 6 h de jeu (technicien : 30 s)
   fan: { price: 30, cool: [0, 1, 2, 3], filterPrice: 20 }, // °C/s retirés sur la zone 3×3 par vitesse · filtre à poussière
   power: {
     base: 1000,            // W fournis par l'arrivée secteur au départ
@@ -109,8 +109,7 @@ function checkAch(dt) {
   for (const a of ACH) {
     if (META.ach.includes(a.id) || !a.ok()) continue;
     META.ach.push(a.id); saveMeta(); S.newAch = true;
-    if (!catchup) { S.banner = { txt: `🏆 SUCCÈS : ${a.name.toUpperCase()}`, life: 3.5 }; sfx('goal'); }
-    else (catchup.ach = catchup.ach || []).push(a.name);
+    S.banner = { txt: `🏆 SUCCÈS : ${a.name.toUpperCase()}`, life: 3.5 }; sfx('goal');
   }
 }
 const sharesFor = maxUsers => Math.floor(Math.sqrt(maxUsers / 200));
@@ -367,7 +366,7 @@ function startEvent(e) {
   if (e.type === 'fan') {
     if (!S.fans.length) return;
     const ok = S.fans.filter(f => !f.blocked && !f.filter);
-    if (!ok.length) { S.banner = { txt: 'LES FILTRES ONT ARRÊTÉ LA POUSSIÈRE', life: 2.5 }; return; }
+    if (!ok.length) { if (S.fans.every(f => f.filter)) S.banner = { txt: 'LES FILTRES ONT ARRÊTÉ LA POUSSIÈRE', life: 2.5 }; return; }
     const f = ok[Math.floor(Math.random() * ok.length)];
     f.blocked = true;
     S.banner = { txt: 'VENTILATEUR BOUCHÉ ! TOUCHE-LE POUR LE NETTOYER', life: 3.5, bad: true };
@@ -423,7 +422,7 @@ const repairCost = (sv, i) => Math.round((CFG.wear.repair + CFG.wear.repairPct *
 function repair(sv, i, auto) {
   const p = repairCost(sv, i); if (S.money < p) return false;
   S.money -= p; S.stats.bills += p; sv.wear = 0; sv.broken = false; sv.brokenFor = 0; S.stats.repairs = (S.stats.repairs || 0) + 1;
-  popups.push({ x: SLOTS[i].c + 0.5, y: SLOTS[i].r - 0.1, txt: auto ? `TECHNICIEN -${fmtN(p)} $` : `RÉPARÉ -${fmtN(p)} $`, life: 1.2 }); return true;
+  popups.push({ x: SLOTS[i].c + 0.5, y: SLOTS[i].r - 0.1, txt: auto ? `${auto} -${fmtN(p)} $` : `RÉPARÉ -${fmtN(p)} $`, life: 1.2 }); return true;
 }
 function freeRoom(sv) { return !serverRuns(sv) ? 0 : queueN() - sv.queue.length - sv.incoming; }
 
@@ -666,7 +665,7 @@ function step(dt) {
     const x = SLOTS[i].c + 0.5, y = SLOTS[i].r;
     const t = tempAt(SLOTS[i].c, SLOTS[i].r);
     if (t > S.stats.maxTemp) S.stats.maxTemp = t;
-    if (sv.broken && lvl('tech') && (sv.brokenFor = (sv.brokenFor || 0) + dt) >= CFG.wear.techDelay) repair(sv, i, true);
+    if (sv.broken && (sv.brokenFor = (sv.brokenFor || 0) + dt) >= (lvl('tech') ? CFG.wear.techDelay : CFG.wear.support)) repair(sv, i, lvl('tech') ? 'TECHNICIEN' : 'SUPPORT');
     if (sv.crashed > 0 || sv.off || sv.broken || S.power.tripped) {
       if (sv.crashed > 0) sv.crashed -= dt;
       for (const q of sv.queue) q.age += dt;
@@ -684,7 +683,7 @@ function step(dt) {
     const W = CFG.wear, ld = sv.cores.length / coresN();
     sv.wear = (sv.wear || 0) + W.full * (W.idle + (1 - W.idle) * ld) * (1 + Math.max(0, t - W.hotFrom) / W.hotSpan) * dt;
     if (sv.wear >= W.warn && !S.wearSeen) { S.wearSeen = true; S.banner = { txt: 'UN SERVEUR S\'USE — TOUCHE-LE POUR L\'ENTRETENIR', life: 4 }; }
-    if (lvl('tech') > 1 && sv.wear >= 85) repair(sv, i, true);
+    if (lvl('tech') > 1 && sv.wear >= 85) repair(sv, i, 'TECHNICIEN');
     if (sv.wear >= 100) {
       sv.wear = 100; sv.broken = true; sv.brokenFor = 0; S.stats.breakdowns = (S.stats.breakdowns || 0) + 1; sfx('crash');
       [...sv.cores, ...sv.queue].forEach(() => loseRequest(x, y)); sv.cores = []; sv.queue = [];
@@ -1137,7 +1136,7 @@ function infoFor(sel) {
     const state = sv.broken ? 'EN PANNE' : sv.off ? 'ÉTEINT' : P.tripped ? 'HORS TENSION' : sv.crashed > 0 ? `ARRÊT D'URGENCE (${Math.ceil(sv.crashed)} s)` : f < 1 ? `RALENTI ×${f}` : 'OK';
     const wr = Math.round(sv.wear || 0), rc = repairCost(sv, sel);
     const fix = sv.broken || wr >= 20 ? { label: sv.broken ? 'RÉPARER' : 'ENTRETIEN', sub: `${fmtN(rc)} $`, tone: sv.broken || wr >= CFG.wear.warn ? 'danger' : '', disabled: S.money < rc, run: () => { repair(sv, sel); save(); } } : null;
-    return [`SRV ${sel + 1} ${kindOf(sv).name} · niv. ${sv.level || 1} — ${Math.round(t)} °C\n${state} · usure ${wr} %${sv.broken && lvl('tech') ? ` · technicien dans ${Math.max(0, Math.ceil(CFG.wear.techDelay - (sv.brokenFor || 0)))} s` : ''}\nFile ${sv.queue.length}/${queueN()} · ${fmtW(serverWatts(sv))}`,
+    return [`SRV ${sel + 1} ${kindOf(sv).name} · niv. ${sv.level || 1} — ${Math.round(t)} °C\n${state} · usure ${wr} %${sv.broken ? ` · ${lvl('tech') ? 'technicien' : 'support'} dans ${Math.max(0, Math.ceil((lvl('tech') ? CFG.wear.techDelay : CFG.wear.support) - (sv.brokenFor || 0)))} s` : ''}\nFile ${sv.queue.length}/${queueN()} · ${fmtW(serverWatts(sv))}`,
       [fix, (sv.level || 1) < CFG.serverLevel.max ? { label: `NIVEAU ${(sv.level || 1) + 1}`, sub: `${fmtN(levelCost(sv))} $`, disabled: S.money < levelCost(sv),
          run: () => { const p = levelCost(sv); if (buy(p)) { sv.level = (sv.level || 1) + 1; popups.push({ x: SLOTS[sel].c + 0.5, y: SLOTS[sel].r - 0.1, txt: `NIVEAU ${sv.level} !`, life: 1.2 }); save(); } } } : null,
        { label: sv.off ? 'ALLUMER' : 'ÉTEINDRE', tone: sv.off ? '' : 'ghost', run: () => {
@@ -1446,8 +1445,8 @@ function load() {
 let catchup = null;
 function startCatchup(seconds) {
   if (seconds < 5) return;
-  const before = { money: S.money, users: S.users, processed: S.processed, lost: S.lost, trips: S.stats.trips, crashes: S.stats.crashes, rep: S.rep };
-  catchup = { total: seconds, done: 0, before };
+  const before = { money: S.money, users: S.users, processed: S.processed, lost: S.lost, rep: S.rep, stats: { ...S.stats } };
+  catchup = { total: seconds, done: 0, before, log: [], lastBanner: S.banner };
   if (seconds >= 8 * 3600) S.longAway = true;
   $('overlay').classList.remove('hidden');
   $('ov-btn').hidden = true;
@@ -1457,27 +1456,47 @@ function catchupChunk() {
   const C2 = catchup, dt = 0.2, t0 = performance.now();
   while (C2.done < C2.total && performance.now() - t0 < 40) {   // 40 ms de calcul par image : l'écran reste fluide
     const h = Math.min(dt, C2.total - C2.done); step(h); C2.done += h;
+    if (S.banner && S.banner !== C2.lastBanner) {          // tout ce qui s'affiche en bandeau devient une ligne du journal
+      const txt = S.banner.txt;
+      if (!/^DANS \d|^NOUVEAU CONTRAT|^NOUVEAU TYPE|^FIN DE LA/.test(txt) && (!C2.log.length || C2.log[C2.log.length - 1][1] !== txt))
+        C2.log.push([`J${dayNumber()} ${String(Math.floor(hourOfDay())).padStart(2, '0')} h`, txt, !!S.banner.bad]);
+    }
+    C2.lastBanner = S.banner;
   }
   popups.length = 0; S.particles = []; flash = 0;
   $('ov-title').textContent = companyName().toUpperCase();
   $('ov-text').textContent = `Ton usine tourne en accéléré : ${fmtDur(C2.done)} / ${fmtDur(C2.total)}`;
   if (C2.done < C2.total) { setTimeout(catchupChunk, 0); return; }
-  const b = C2.before, st = S.stats, du = S.users - b.users;
+  const b = C2.before, st = S.stats, du = S.users - b.users, d = k => (st[k] || 0) - (b.stats[k] || 0);
+  const broken = S.servers.filter(sv => sv && sv.broken).length;
   $('ov-text').textContent =
-    `Absent ${fmtDur(C2.total)}\n\n` +
-    `Argent : ${S.money - b.money >= 0 ? '+' : ''}${fmtN(S.money - b.money)} $\n` +
+    `Absent ${fmtDur(C2.total)} (${fmtN(C2.total / CFG.dayLength)} jour(s) de jeu)\n\n` +
+    `Argent : ${S.money - b.money >= 0 ? '+' : ''}${fmtN(S.money - b.money)} $` + (d('bills') > 0 ? ` (dont ${fmtN(d('bills'))} $ de factures)` : '') + `\n` +
     `Clients : ${du >= 0 ? '+' : '−'}${fmtN(Math.abs(du))} (${fmtN(S.users)})\n` +
     `Requêtes : ${fmtN(S.processed - b.processed)} traitées, ${fmtN(S.lost - b.lost)} perdues\n` +
     `Satisfaction : ${Math.round(b.rep)} % → ${Math.round(S.rep)} %` +
-    (st.trips > b.trips ? `\n⚡ Le disjoncteur a sauté ${st.trips - b.trips} fois` : '') +
-    (st.crashes > b.crashes ? `\n🔥 ${st.crashes - b.crashes} surchauffe(s)` : '') +
-    (S.power.tripped && !S.power.autoClear ? '\n\nLE SITE EST HORS LIGNE : réarme le tableau électrique !' : '');
+    (S.power.tripped && !S.power.autoClear ? '\n\nLE SITE EST HORS LIGNE : réarme le tableau électrique !' : '') +
+    (broken ? `\n\n${broken} SERVEUR(S) EN PANNE : touche-les pour les réparer !` : '');
+  // bilan chiffré + journal des événements
+  const tally = [
+    d('trips') && `⚡ Disjoncteur sauté ${d('trips')} fois`, d('crashes') && `🔥 ${d('crashes')} surchauffe(s)`,
+    d('breakdowns') && `🔧 ${d('breakdowns')} panne(s) d'usure`, d('repairs') && `🛠 ${d('repairs')} réparation(s)`,
+    d('ddosTotal') && `🛡 Attaques : ${d('ddosBlocked')} bloquées sur ${d('ddosTotal')}`,
+    (d('contractsDone') || d('contractsFailed')) && `📄 Contrats : ${d('contractsDone')} réussi(s), ${d('contractsFailed')} rompu(s)`,
+    d('cacheHits') && `💾 ${fmtN(d('cacheHits'))} réponses servies par le cache`,
+  ].filter(Boolean);
+  const MAXL = 12, log = C2.log, shown = log.slice(-MAXL);
+  const esc = x => String(x).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+  $('ov-goals').innerHTML = tally.map(x => `<li>${esc(x)}</li>`).join('') +
+    (log.length ? `<li class="sep">Journal${log.length > MAXL ? ` (${MAXL} derniers sur ${log.length})` : ''}</li>` + shown.map(([w, t, bad]) => `<li class="${bad ? 'bad' : 'ok'}"><span>${w}</span> ${esc((t.charAt(0) + t.slice(1).toLowerCase()).replace(/°c/g, '°C').replace(/ddos/g, 'DDoS'))}</li>`).join('') : '');
+  $('ov-goals').hidden = !(tally.length || log.length);
   $('ov-btn').textContent = 'CONTINUER'; $('ov-btn').hidden = false;
   catchup = null; save();
 }
 const fmtDur = s => s >= 86400 ? `${Math.floor(s / 86400)} j ${Math.floor(s % 86400 / 3600)} h` : s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} min` : s >= 60 ? `${Math.floor(s / 60)} min ${Math.floor(s % 60)} s` : `${Math.floor(s)} s`;
 
 $('ov-btn').addEventListener('click', () => {
+  $('ov-goals').hidden = true;
   if (!$('ov-name').hidden) { META.company = ($('ov-name').value.trim() || 'Mon Hébergeur').slice(0, 24); saveMeta(); $('ov-name').hidden = true; }
   $('overlay').classList.add('hidden'); S.running = true; S.started = true; save();
 });

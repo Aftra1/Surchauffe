@@ -148,3 +148,12 @@ body { display: flex; flex-direction: column; gap: 8px; padding: calc(env(safe-a
 .ach b { display: block; font-size: 12px; }
 .ach.on b { color: var(--accent-amber); }
 .ach small { display: block; font-size: 10.5px; color: var(--text-dim); margin-top: 2px; }
+
+/* Résumé d'absence */
+#ov-text { max-height: 34vh; overflow-y: auto; }
+#ov-goals { max-height: 30vh; overflow-y: auto; width: 100%; font-size: 11.5px; line-height: 1.55; }
+#ov-goals li { padding: 1px 0; }
+#ov-goals li.sep { margin-top: 8px; padding-top: 6px; border-top: 1px solid #24335C; color: var(--accent-cyan); font-weight: 800; letter-spacing: 1px; font-size: 10.5px; text-transform: uppercase; }
+#ov-goals li.bad { color: #FF8A8A; }
+#ov-goals li span { color: var(--text-dim); font-size: 10px; margin-right: 4px; }
+#ov-goals:not([hidden]) { margin-top: -10px; }
