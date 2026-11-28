@@ -110,3 +110,9 @@ body { display: flex; flex-direction: column; gap: 8px; padding: calc(env(safe-a
 .warn { color: var(--accent-red); }
 
 .toggles { margin-bottom: 12px; }
+
+.chart { padding: 10px; background: var(--chassis-base); border: 1px solid #24335C; border-radius: 10px; margin-bottom: 4px; }
+.chart svg { width: 100%; height: 110px; display: block; }
+.chart .legend { display: flex; justify-content: space-between; gap: 6px; font-size: 10.5px; margin-top: 6px; flex-wrap: wrap; }
+.chart .c { color: var(--accent-cyan); } .chart .m { color: var(--accent-green); }
+.chart small { color: var(--text-dim); font-size: 10px; }

@@ -250,6 +250,7 @@ function newGame() {
     power: { cap: CFG.power.base, upgrades: 0, demand: 0, overload: 0, tripped: false, onUps: false, outage: 0, energy: 0, hourAcc: 0 },
     banner: null,
     upg: {},
+    hist: [], histAcc: 0,
     stats: { crashes: 0, trips: 0, maxTemp: CFG.heat.ambient, earned: 0, bills: 0, ddosBlocked: 0, ddosTotal: 0, maxUsers: CFG.users.start },
     nextEvent: CFG.events.first, pending: null, contract: null, nextContract: CONTRACT.first,   // prochain événement (temps) · événement annoncé {type, at}
     viral: 0, heatwave: 0,
@@ -598,6 +599,10 @@ function step(dt) {
   if (S.users > S.stats.maxUsers) S.stats.maxUsers = S.users;
   checkGoals(dt);
   stepContracts(dt);
+  // historique pour le graphique : un point par heure de jeu, 48 points (2 jours)
+  if ((S.histAcc = (S.histAcc || 0) + dt) >= CFG.dayLength / 24) {
+    S.histAcc = 0; S.hist.push([Math.round(S.users), Math.round(S.money)]); if (S.hist.length > 48) S.hist.shift();
+  }
 }
 
 function loseRequest(x, y) {
@@ -1109,7 +1114,7 @@ function renderMenu() {
       ['Surchauffes', st.crashes], ['Disjoncteur sauté', st.trips], ['Température max', Math.round(st.maxTemp) + ' °C'],
       ['Attaques bloquées', `${st.ddosBlocked}/${st.ddosTotal}`],
     ];
-    html = `<table>${rows.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</table>`;
+    html = chartSVG() + `<table>${rows.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</table>`;
   } else {
     html = `<div class="row2 toggles"><button data-opt="sound" class="${OPTS.sound ? '' : 'ghost'}">SONS : ${OPTS.sound ? 'OUI' : 'NON'}</button>` +
       `<button data-opt="vibe" class="${OPTS.vibe ? '' : 'ghost'}">VIBRATIONS : ${OPTS.vibe ? 'OUI' : 'NON'}</button></div>` +
@@ -1142,13 +1147,30 @@ $('menu-body').addEventListener('click', e => {
   renderMenu();
 });
 
+// Graphique : clients (cyan) et argent (vert) sur les 48 dernières heures de jeu, chaque courbe à sa propre échelle
+function chartSVG() {
+  const H = S.hist; if (H.length < 2) return `<p class="opt">Le graphique apparaît après 2 heures de jeu (30 s).</p>`;
+  const W = 340, Hh = 110, pad = 6;
+  const line = (k, color) => {
+    const vals = H.map(p => p[k]), mn = Math.min(...vals), mx = Math.max(...vals), span = mx - mn || 1;
+    const pts = vals.map((v, i) => `${(pad + i / (vals.length - 1) * (W - 2 * pad)).toFixed(1)},${(Hh - pad - (v - mn) / span * (Hh - 2 * pad)).toFixed(1)}`).join(' ');
+    return `<polyline points="${pts}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+  };
+  const last = H[H.length - 1], first = H[0];
+  return `<div class="chart"><svg viewBox="0 0 ${W} ${Hh}" preserveAspectRatio="none">` +
+    [0.25, 0.5, 0.75].map(f => `<line x1="0" x2="${W}" y1="${Hh * f}" y2="${Hh * f}" stroke="#1B2648" stroke-width="1"/>`).join('') +
+    line(1, '#00FFAA') + line(0, '#00DCFF') + `</svg>` +
+    `<div class="legend"><span class="c">● Clients ${fmtN(first[0])} → ${fmtN(last[0])}</span><span class="m">● Argent ${fmtN(first[1])} → ${fmtN(last[1])} $</span></div>` +
+    `<small>${H.length} dernières heures de jeu</small></div>`;
+}
+
 // ---------- Sauvegarde + temps hors ligne ----------
 const SAVE_KEY = 'surchauffe-infini';
 function serialize() {
   return {
     v: 1, savedAt: Date.now(), t: S.t, money: S.money, users: S.users, rep: S.rep, mode: S.mode, upg: S.upg,
     processed: S.processed, lost: S.lost, stats: S.stats, nextEvent: S.nextEvent, firewall: S.firewall,
-    viral: S.viral, heatwave: S.heatwave, expanded: S.expanded, goalsDone: S.goalsDone, contract: S.contract, nextContract: S.nextContract,
+    viral: S.viral, heatwave: S.heatwave, expanded: S.expanded, goalsDone: S.goalsDone, contract: S.contract, nextContract: S.nextContract, hist: S.hist,
     servers: S.servers.map(sv => sv && { off: sv.off, processed: sv.processed, crashed: sv.crashed, level: sv.level || 1 }),
     fans: S.fans.map(f => ({ c: f.c, r: f.r, speed: f.speed, filter: !!f.filter, blocked: !!f.blocked, paid: f.paid })),
     upses: S.upses.map(u => ({ c: u.c, r: u.r, charge: u.charge, paid: u.paid })),
@@ -1163,7 +1185,7 @@ function load() {
   newGame();
   Object.assign(S, { t: d.t, money: d.money, users: d.users, rep: d.rep, mode: d.mode, upg: d.upg || {}, processed: d.processed, lost: d.lost,
     stats: { ...S.stats, ...d.stats }, nextEvent: d.nextEvent, firewall: d.firewall, viral: d.viral || 0, heatwave: d.heatwave || 0,
-    expanded: !!d.expanded, goalsDone: d.goalsDone || [], contract: d.contract || null, nextContract: d.nextContract || CONTRACT.first });
+    expanded: !!d.expanded, goalsDone: d.goalsDone || [], contract: d.contract || null, nextContract: d.nextContract || CONTRACT.first, hist: d.hist || [] });
   S.servers = d.servers.map(x => x && Object.assign(newServer(), x));
   while (S.servers.length < SLOTS.length) S.servers.push(null);
   S.fans = d.fans.map(f => ({ kind: 'fan', angle: 0, ...f }));
