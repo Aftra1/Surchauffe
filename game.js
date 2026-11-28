@@ -41,7 +41,7 @@ const CFG = {
     ups: { price: 150, capacity: 20000, recharge: 250 }, // onduleur : réserve en joules, recharge en W
   },
   sellRatio: 0.5,
-  offline: { fullSim: 24 * 3600 },   // au-delà : extrapolation au rythme mesuré
+  offline: { fullSim: 600 },   // 10 premières minutes simulées en détail, la suite au rythme mesuré
   dc: { price: 300000, rackPrice: 60000, rackGrowth: 1.7, rackRate: 8, maxRacks: 10, margin: 0.7, overflow: 0.5 }, // datacenter : 1 baie incluse, 8 req/s par baie, 70 % du gain (loyer)
   // Événements au hasard : un toutes les 80 à 160 s, parmi ceux débloqués (selon le nombre d'utilisateurs)
   events: {
@@ -1688,9 +1688,9 @@ function offlineSnap() {
   return { v };
 }
 function catchupChunk() {
-  const C2 = catchup, dt = C2.total > 7200 ? 0.5 : 0.2, t0 = performance.now();   // longue absence : pas de 0,5 s (même résultat, 2,5× plus rapide)
-  // Au-delà de 24 h : les 24 premières heures sont simulées en détail, la suite continue au rythme mesuré
-  // pendant les 12 dernières heures simulées (l'usine est alors stable) — mêmes gains, calcul 10× plus court pour une semaine.
+  const C2 = catchup, dt = Math.min(C2.total, CFG.offline.fullSim) > 7200 ? 0.5 : 0.2, t0 = performance.now();   // longue absence : pas de 0,5 s (même résultat, 2,5× plus rapide)
+  // Seules les 10 premières minutes sont simulées en détail ; la suite continue au rythme mesuré
+  // pendant les 5 dernières minutes simulées — mêmes gains, calcul quasi instantané.
   const SIM = CFG.offline.fullSim, sim = Math.min(C2.total, SIM);
   while (C2.done < sim && performance.now() - t0 < 120) {  // gros paquets de calcul : l'écran derrière n'est pas redessiné pendant ce temps
     const h = Math.min(dt, sim - C2.done); step(h); C2.done += h;
@@ -1721,7 +1721,7 @@ function catchupChunk() {
   const b = C2.before, st = S.stats, du = S.users - b.users, d = k => (st[k] || 0) - (b.stats[k] || 0);
   const broken = S.servers.filter(sv => sv && sv.broken).length;
   $('ov-text').textContent = T(
-    `Absent ${fmtDur(C2.total)} (${fmtN(C2.total / CFG.dayLength)} jour(s) de jeu)` + (C2.extrapolated > 600 ? `\n24 h simulées en détail, la suite au même rythme` : '') + `\n\n` +
+    `Absent ${fmtDur(C2.total)} (${fmtN(C2.total / CFG.dayLength)} jour(s) de jeu)` + (C2.extrapolated > 60 ? `\n${fmtDur(CFG.offline.fullSim)} simulées en détail, la suite au même rythme` : '') + `\n\n` +
     `Argent : ${S.money - b.money >= 0 ? '+' : ''}${fmtN(S.money - b.money)} $` + (d('bills') > 0 ? ` (dont ${fmtN(d('bills'))} $ de factures)` : '') + `\n` +
     `Revenus : ≈ ${fmtN(Math.max(0, (S.money - b.money) / C2.total * 3600))} $/h\n` +
     `Clients : ${du >= 0 ? '+' : '−'}${fmtN(Math.abs(du))} (${fmtN(S.users)})\n` +
@@ -1752,7 +1752,7 @@ function catchupChunk() {
   $('ov-btn').textContent = 'CONTINUER'; $('ov-btn').hidden = false;
   catchup = null; save();
 }
-const fmtDur = s => s >= 86400 ? `${Math.floor(s / 86400)} j ${Math.floor(s % 86400 / 3600)} h` : s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} min` : s >= 60 ? `${Math.floor(s / 60)} min ${Math.floor(s % 60)} s` : `${Math.floor(s)} s`;
+const fmtDur = s => s >= 86400 ? `${Math.floor(s / 86400)} j ${Math.floor(s % 86400 / 3600)} h` : s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} min` : s >= 60 ? `${Math.floor(s / 60)} min${s % 60 >= 1 ? ` ${Math.floor(s % 60)} s` : ''}` : `${Math.floor(s)} s`;
 
 $('ov-btn').addEventListener('click', () => {
   $('ov-goals').hidden = true;
