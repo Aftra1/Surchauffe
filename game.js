@@ -127,6 +127,12 @@ const MISSIONS = [
 ];
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`; };
 const missionVal = m => { const M = MISSIONS.find(x => x.id === m.id); return M.best ? M.stat() : M.stat() - m.base; };
+// revenus par heure : échantillon toutes les 10 s sur les 10 dernières minutes
+function stepIncome() {
+  S.inc = S.inc || [];
+  if (!S.inc.length || S.t - S.inc[S.inc.length - 1][0] >= 10) { S.inc.push([S.t, S.stats.earned - S.stats.bills]); if (S.inc.length > 61) S.inc.shift(); }
+}
+const incomePerHour = () => { const a = S.inc || []; if (a.length < 2) return 0; const [t0, e0] = a[0], [t1, e1] = a[a.length - 1]; return t1 > t0 ? (e1 - e0) / (t1 - t0) * 3600 : 0; };
 function stepDaily() {
   if (!S.daily || S.daily.date !== today()) {
     const pool = MISSIONS.filter(m => !m.ok || m.ok()).sort(() => Math.random() - 0.5).slice(0, 3);
@@ -142,7 +148,7 @@ function stepDaily() {
 let achAcc = 0;
 function checkAch(dt) {
   if ((achAcc += dt) < 1) return; achAcc = 0;
-  stepDaily();
+  stepDaily(); stepIncome();
   for (const a of ACH) {
     if (META.ach.includes(a.id) || !a.ok()) continue;
     META.ach.push(a.id); saveMeta(); S.newAch = true;
@@ -1469,7 +1475,7 @@ function renderMenu() {
     const st = S.stats, rows = [
       ['Jour', dayNumber()], ['Objectifs', `${S.goalsDone.length}/${GOALS.length}`], ['Actions (bourse)', `${META.shares} · ${META.ipos} entrée(s)`], ['Clients', fmtN(S.users)], ['Record de clients', fmtN(st.maxUsers)],
       ['Satisfaction', Math.round(S.rep) + ' %'], ['Requêtes traitées', fmtN(S.processed)], ['Requêtes perdues', fmtN(S.lost)],
-      ['Argent gagné', fmtN(st.earned) + ' $'], ['Factures d\'électricité', fmtN(st.bills) + ' $'],
+      ['Revenus actuels (net)', `${fmtN(Math.max(0, incomePerHour()))} $/h`], ['Argent gagné', fmtN(st.earned) + ' $'], ['Factures d\'électricité', fmtN(st.bills) + ' $'],
       ['Surchauffes', st.crashes], ['Pannes (usure)', st.breakdowns || 0], ['Bridages (chaleur)', st.throttles || 0], ['Réparations', st.repairs || 0], ['Missions du jour réussies', st.missions || 0], ['Disjoncteur sauté', st.trips], ['Température max', Math.round(st.maxTemp) + ' °C'],
       ['Attaques bloquées', `${st.ddosBlocked}/${st.ddosTotal}`],
     ];
@@ -1649,6 +1655,7 @@ function catchupChunk() {
   $('ov-text').textContent = T(
     `Absent ${fmtDur(C2.total)} (${fmtN(C2.total / CFG.dayLength)} jour(s) de jeu)\n\n` +
     `Argent : ${S.money - b.money >= 0 ? '+' : ''}${fmtN(S.money - b.money)} $` + (d('bills') > 0 ? ` (dont ${fmtN(d('bills'))} $ de factures)` : '') + `\n` +
+    `Revenus : ≈ ${fmtN(Math.max(0, (S.money - b.money) / C2.total * 3600))} $/h\n` +
     `Clients : ${du >= 0 ? '+' : '−'}${fmtN(Math.abs(du))} (${fmtN(S.users)})\n` +
     `Requêtes : ${fmtN(S.processed - b.processed)} traitées, ${fmtN(S.lost - b.lost)} perdues\n` +
     `Satisfaction : ${Math.round(b.rep)} % → ${Math.round(S.rep)} %` +

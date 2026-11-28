@@ -20,6 +20,7 @@ Settings → Pages → Source : *Deploy from a branch* → `main` / `(root)` →
 - [x] Étape 6 — événements (pic viral, DDoS bloqué par un pare-feu, ventilateur bouché + filtre à poussière, canicule) — tout en un tap, aucun mini-jeu
 - [x] Itération 2 — salle agrandissable, niveaux de serveur, 5 types de requêtes, serveurs BDD/GPU, objectifs, contrats clients, entrée en bourse (prestige), tutoriel, sons, graphique
 - [x] Itération 3 — climatiseur, panneaux solaires, cache ; usure des serveurs (entretien, panne, support/technicien) ; nom de l'entreprise ; 21 succès permanents (onglet 🏆) ; résumé d'absence détaillé avec journal ; rééquilibrage de la fin de partie
+- [x] Itération 4 — version PC (colonne centrée, menu à côté du jeu, clavier : M, T, 1–8, A/O/C/S, Échap), bridage thermique, changer de type / vendre un serveur, déplacer les équipements, boutique d'actions, missions du jour, datacenter de fin de partie, revenus par heure, résumé d'absence regroupé avec barre de progression, attaques DDoS en requêtes rouges qui traversent le pare-feu
 
 Tous les réglages d'équilibrage sont en haut de `game.js` (objet `CFG`).
 À chaque mise à jour, change `VERSION` dans `sw.js`.
