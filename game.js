@@ -41,6 +41,7 @@ const CFG = {
     ups: { price: 150, capacity: 20000, recharge: 250 }, // onduleur : réserve en joules, recharge en W
   },
   sellRatio: 0.5,
+  offline: { fullSim: 24 * 3600 },   // au-delà : extrapolation au rythme mesuré
   dc: { price: 300000, rackPrice: 60000, rackGrowth: 1.7, rackRate: 8, maxRacks: 10, margin: 0.7, overflow: 0.5 }, // datacenter : 1 baie incluse, 8 req/s par baie, 70 % du gain (loyer)
   // Événements au hasard : un toutes les 80 à 160 s, parmi ceux débloqués (selon le nombre d'utilisateurs)
   events: {
@@ -312,10 +313,14 @@ const REQ = {
 const typeUnlocked = t => S.users >= REQ[t].users || (S.typesSeen || []).includes(t);
 // les requêtes BDD n'arrivent que si un serveur BDD peut les traiter (sinon elles seraient toutes perdues)
 const typeServed = t => t !== 'db' || S.servers.some(sv => sv && kindOf(sv).accepts('db'));
-function pickType() {
+const REQ_KEYS = Object.keys(REQ);
+function typeList() {
   if (typeUnlocked('db') && !typeServed('db') && !S.dbHint) { S.dbHint = true; S.banner = { txt: 'DES CLIENTS VEULENT UNE BASE DE DONNÉES : INSTALLE UN SERVEUR BDD', life: 5 }; }
-  const ts = Object.keys(REQ).filter(t => typeUnlocked(t) && typeServed(t)), tot = ts.reduce((a, t) => a + REQ[t].weight, 0);
-  let x = Math.random() * tot;
+  const ts = REQ_KEYS.filter(t => typeUnlocked(t) && typeServed(t));
+  ts.tot = ts.reduce((a, t) => a + REQ[t].weight, 0); return ts;
+}
+function pickType(ts = typeList()) {
+  let x = Math.random() * ts.tot;
   for (const t of ts) { x -= REQ[t].weight; if (x <= 0) return t; }
   return 'web';
 }
@@ -395,7 +400,7 @@ function newGame() {
     selected: null,
     T: new Array(CFG.cols * CFG.rows).fill(CFG.heat.ambient),
     fans: [], upses: [], acs: [], solars: [], caches: [],
-    power: { cap: CFG.power.base, upgrades: 0, demand: 0, overload: 0, tripped: false, onUps: false, outage: 0, energy: 0, hourAcc: 0 },
+    power: { cap: CFG.power.base, upgrades: 0, demand: 0, overload: 0, tripped: false, onUps: false, outage: 0, energy: 0, hourAcc: 0, solarFirst: true },
     banner: null,
     upg: {},
     hist: [], histAcc: 0, tuto: 0,
@@ -488,7 +493,7 @@ function stepEvents(dt) {
 }
 const badPos = b => pointAt(PATH_IN, b.d);   // les fichiers malveillants suivent le même câble que les autres
 const inFirewall = d => S.firewall && d > 1.06 && d < 1.94;   // à l'intérieur du pare-feu : caché par lui
-function burst(x, y, color) { for (let i = 0; i < 10; i++) { const a = Math.random() * Math.PI * 2, v = 1 + Math.random() * 2; S.particles.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: 0.5, color }); } }
+function burst(x, y, color) { if (catchup) return; for (let i = 0; i < 10; i++) { const a = Math.random() * Math.PI * 2, v = 1 + Math.random() * 2; S.particles.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: 0.5, color }); } }
 
 
 const serverRuns = sv => sv && !sv.off && !sv.broken && sv.crashed <= 0 && !S.power.tripped;
@@ -604,10 +609,13 @@ function stepPower(dt) {
     P.overload = 0;
     const spare = -deficit, U = CFG.power.ups;
     const n = S.upses.filter(u => u.charge < U.capacity).length;
-    for (const u of S.upses) if (u.charge < U.capacity) u.charge = Math.min(U.capacity, u.charge + Math.min(U.recharge, spare / n) * dt);
+    const boost = P.solarFirst === false && solarW() > 0 ? 2 : 1;
+    for (const u of S.upses) if (u.charge < U.capacity) u.charge = Math.min(U.capacity, u.charge + Math.min(U.recharge * boost, spare / n) * dt);
   }
   // facture d'électricité à chaque heure de jeu
-  P.energy += P.demand * dt; P.hourAcc += dt;
+  const sun = solarW(), grid = P.solarFirst !== false ? Math.max(0, P.demand - sun) : P.demand;
+  if (P.solarFirst !== false) S.stats.solarSaved = (S.stats.solarSaved || 0) + (P.demand - grid) * dt / 1000 / (CFG.dayLength / 24) * CFG.power.billPerKw;
+  P.energy += grid * dt; P.hourAcc += dt;
   const hour = CFG.dayLength / 24;
   if (P.hourAcc >= hour) {
     const cost = Math.round(P.energy / P.hourAcc / 1000 * CFG.power.billPerKw);
@@ -658,24 +666,23 @@ function stepHeat(dt) {
   S.T = N;
 }
 
-function pickServer(q) {
-  const t = q.type || 'web';
-  const ids = S.servers.map((s, i) => (s && freeRoom(s) > 0 && kindOf(s).accepts(t) ? i : -1)).filter(i => i >= 0);
-  if (!ids.length) return -1;
+function pickServer(q) {                       // appelée des milliers de fois : boucles simples, aucun tableau temporaire
+  const t = q.type || 'web', mode = MODES[S.mode].id, SV = S.servers, n = SV.length;
+  const ok = i => { const s = SV[i]; return s && freeRoom(s) > 0 && kindOf(s).accepts(t); };
   const load = s => s.cores.length + s.queue.length + s.incoming;
-  const least = list => list.reduce((best, i) => load(S.servers[i]) < load(S.servers[best]) ? i : best, list[0]);
-  if (MODES[S.mode].id === 'least') return least(ids);
-  if (MODES[S.mode].id === 'type') {             // chaque requête vers le serveur fait pour elle, sinon le moins chargé
-    const pref = ids.filter(i => (S.servers[i].kind || 'std') === preferred(t));
-    return least(pref.length ? pref : ids);
+  if (mode === 'rr') {                           // tour par tour : prochain serveur disponible après le dernier utilisé
+    for (let k = 1; k <= n; k++) { const i = (S.rrIndex + k) % n; if (ok(i)) { S.rrIndex = i; return i; } }
+    return -1;
   }
-  // tour par tour : prochain serveur disponible après le dernier utilisé
-  const n = S.servers.length;
-  for (let k = 1; k <= n; k++) {
-    const i = (S.rrIndex + k) % n;
-    if (ids.includes(i)) { S.rrIndex = i; return i; }
+  const pk = mode === 'type' ? preferred(t) : null;
+  let best = -1, bestL = Infinity, bestP = -1, bestPL = Infinity;
+  for (let i = 0; i < n; i++) {
+    if (!ok(i)) continue;
+    const l = load(SV[i]);
+    if (l < bestL) { bestL = l; best = i; }
+    if (pk && (SV[i].kind || 'std') === pk && l < bestPL) { bestPL = l; bestP = i; }
   }
-  return -1;
+  return bestP >= 0 ? bestP : best;
 }
 
 function step(dt) {
@@ -686,9 +693,10 @@ function step(dt) {
   // 1. Arrivée Internet (rien n'arrive si le site est hors ligne)
   if (S.power.tripped) { S.spawnAcc = 0; S.users = Math.max(CFG.users.min, S.users - CFG.users.lossOffline * dt); S.rep += (0 - S.rep) * 0.05 * dt; }
   else S.spawnAcc += effectiveRate() * dt;
+  const types = S.spawnAcc >= 1 ? typeList() : null;
   while (S.spawnAcc >= 1) {
     S.spawnAcc -= 1;
-    const type = pickType();
+    const type = pickType(types);
     if (!(S.typesSeen || (S.typesSeen = [])).includes(type)) {
       S.typesSeen.push(type);
       if (type !== 'web') S.banner = { txt: type === 'db' ? 'NOUVEAU : REQUÊTES BASE DE DONNÉES — IL FAUT UN SERVEUR BDD' : `NOUVEAU TYPE DE REQUÊTE : ${REQ[type].name.toUpperCase()}`, life: 4 };
@@ -797,8 +805,8 @@ function step(dt) {
 
   // Fenêtres glissantes de 3 s pour la jauge Flux
   const cut = S.t - 3;
-  S.arrivedWindow = S.arrivedWindow.filter(t => t > cut);
-  S.processedWindow = S.processedWindow.filter(t => t > cut);
+  let a = 0; while (a < S.arrivedWindow.length && S.arrivedWindow[a] <= cut) a++; if (a) S.arrivedWindow.splice(0, a);
+  let b = 0; while (b < S.processedWindow.length && S.processedWindow[b] <= cut) b++; if (b) S.processedWindow.splice(0, b);
 
   if (S.users > S.stats.maxUsers) S.stats.maxUsers = S.users;
   checkGoals(dt);
@@ -830,6 +838,9 @@ function loseRequest(x, y) {
 
 // ---------- Rendu ----------
 const popups = [];
+// au plus 30 textes flottants à la fois (les alertes rouges passent toujours) : l'écran reste lisible et fluide
+const pushPopup = function (o) { if (this.length >= 30 && !o.bad) return this.length; return Array.prototype.push.call(this, o); };
+popups.push = pushPopup;
 let flash = 0;
 
 // Sprites dessinés dans Figma (fichier « SURCHAUFFE – Direction artistique »), exportés en SVG.
@@ -843,7 +854,7 @@ const FONT = '"JetBrains Mono", "Courier New", monospace';
 let floorCache = null;
 
 function resize() {
-  const r = canvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  const r = canvas.getBoundingClientRect(), dpr = Math.min(2, window.devicePixelRatio || 1);
   canvas.width = r.width * dpr; canvas.height = r.height * dpr;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   cell = Math.floor(Math.min(r.width / CFG.cols, r.height / ROWS()));
@@ -856,7 +867,7 @@ const k = px => px * cell / 64;                 // pixels de design -> pixels é
 // Sol en dalles (pré-rendu une seule fois)
 function drawFloor() {
   if (!SPR.dalle) return;
-  const r = canvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  const r = canvas.getBoundingClientRect(), dpr = Math.min(2, window.devicePixelRatio || 1);
   if (!floorCache) {
     floorCache = document.createElement('canvas');
     floorCache.width = r.width * dpr; floorCache.height = r.height * dpr;
@@ -879,20 +890,44 @@ function drawPath(p, color, active) {
   ctx.strokeStyle = active ? color : C.dim; ctx.lineWidth = k(3);
   ctx.stroke();
 }
-function dot(x, y, color) {
-  ctx.fillStyle = color; ctx.shadowColor = color; ctx.shadowBlur = k(12);
-  ctx.beginPath(); ctx.arc(X(x), Y(y), k(5), 0, Math.PI * 2); ctx.fill();
-  ctx.shadowBlur = 0; ctx.fillStyle = '#E6F4FF';
-  ctx.beginPath(); ctx.arc(X(x), Y(y), k(2), 0, Math.PI * 2); ctx.fill();
+const DOTS = new Map();
+function dot(x, y, color) {                       // point lumineux pré-dessiné (l'ombre floue coûte cher à chaque image)
+  const dpr = Math.min(2, window.devicePixelRatio || 1), R5 = k(5), pad = k(14), size = Math.ceil((R5 + pad) * 2 * dpr), key = color + size;
+  let c = DOTS.get(key);
+  if (!c) {
+    if (DOTS.size > 60) DOTS.clear();
+    c = document.createElement('canvas'); c.width = c.height = size; const g = c.getContext('2d'), m = size / 2;
+    g.scale(dpr, dpr); const mm = m / dpr;
+    g.fillStyle = color; g.shadowColor = color; g.shadowBlur = k(12);
+    g.beginPath(); g.arc(mm, mm, R5, 0, Math.PI * 2); g.fill();
+    g.shadowBlur = 0; g.fillStyle = '#E6F4FF'; g.beginPath(); g.arc(mm, mm, k(2), 0, Math.PI * 2); g.fill();
+    DOTS.set(key, c);
+  }
+  const w = size / dpr; ctx.drawImage(c, X(x) - w / 2, Y(y) - w / 2, w, w);
 }
 function rr(x, y, w, h, r, color, glow) {
   ctx.fillStyle = color;
-  if (glow) { ctx.shadowColor = color; ctx.shadowBlur = k(6); }
-  ctx.beginPath(); ctx.roundRect(x, y, w, h, r); ctx.fill(); ctx.shadowBlur = 0;
+  if (glow) {                                   // halo léger sans ombre floue (bien moins coûteux)
+    const g = k(2.5); ctx.globalAlpha = 0.3; ctx.beginPath(); ctx.roundRect(x - g, y - g, w + 2 * g, h + 2 * g, r + g); ctx.fill(); ctx.globalAlpha = 1;
+  }
+  ctx.beginPath(); ctx.roundRect(x, y, w, h, r); ctx.fill();
 }
 const blink = () => (performance.now() / 150 | 0) % 2;
 const queueColor = q => !q ? null : (q.age > tmo(q) * 0.7 ? (blink() ? C.red : '#7A1E2A') : REQ[q.type || 'web'].color);
-function sprite(name, c, r, w = 1, h = 1) { if (SPR[name]) ctx.drawImage(SPR[name], X(c), Y(r), w * cell, h * cell); }
+// Les SVG sont « rastérisés » une seule fois à la bonne taille : dessiner une image déjà prête est bien plus rapide
+const RASTER = new Map();
+function raster(name, w, h) {
+  const img = SPR[name]; if (!img) return null;
+  const dpr = Math.min(2, window.devicePixelRatio || 1), pw = Math.max(1, Math.round(w * dpr)), ph = Math.max(1, Math.round(h * dpr)), key = `${name}|${pw}|${ph}`;
+  let c = RASTER.get(key);
+  if (!c) {
+    if (RASTER.size > 300) RASTER.clear();
+    c = document.createElement('canvas'); c.width = pw; c.height = ph;
+    c.getContext('2d').drawImage(img, 0, 0, pw, ph); RASTER.set(key, c);
+  }
+  return c;
+}
+function sprite(name, c, r, w = 1, h = 1) { const im = raster(name, w * cell, h * cell); if (im) ctx.drawImage(im, X(c), Y(r), w * cell, h * cell); }
 function selectRing(c, r, w, h) {
   ctx.strokeStyle = C.amber; ctx.lineWidth = 2.5; ctx.shadowColor = C.amber; ctx.shadowBlur = k(8); ctx.setLineDash([k(6), k(4)]);
   ctx.lineDashOffset = -performance.now() / 40;
@@ -922,7 +957,7 @@ function drawFan(f, ghost) {
   sprite('ventilateur', f.c, f.r);
   if (SPR.helice) {
     const cx = X(f.c) + k(32), cy = Y(f.r) + k(31), s = k(44);
-    ctx.save(); ctx.translate(cx, cy); ctx.rotate(f.angle || 0); ctx.drawImage(SPR.helice, -s / 2, -s / 2, s, s); ctx.restore();
+    ctx.save(); ctx.translate(cx, cy); ctx.rotate(f.angle || 0); ctx.drawImage(raster('helice', s, s), -s / 2, -s / 2, s, s); ctx.restore();
   }
   ctx.globalAlpha = 1;
   if (ghost) return;
@@ -1079,7 +1114,7 @@ function draw(dt) {
       ctx.fillStyle = g; ctx.fillRect(X(c - 0.5), Y(SR - 0.5), cell * 2, cell * 2);
     }
     sprite((sv.level || 1) >= 5 ? 'serveur-elite' : (sv.level || 1) >= 3 ? 'serveur-pro' : 'serveur', c, SR);
-    if (sv.kind && sv.kind !== 'std') { const ic = SPR['icone-' + (sv.kind === 'db' ? 'bdd' : 'gpu')]; if (ic) ctx.drawImage(ic, X(c) + k(38), Y(SR) + k(8), k(18), k(18)); }
+    if (sv.kind && sv.kind !== 'std') { const ic = raster('icone-' + (sv.kind === 'db' ? 'bdd' : 'gpu'), k(18), k(18)); if (ic) ctx.drawImage(ic, X(c) + k(38), Y(SR) + k(8), k(18), k(18)); }
     if (S.selected === i) selectRing(c, SR, 1, 1);
     const nc = coresN(), cs = 24 / nc;
     for (let j = 0; j < nc; j++) {
@@ -1175,7 +1210,12 @@ function draw(dt) {
     ctx.fillStyle = g; ctx.fillRect(0, 0, r.width, r.height);
   }
 }
-function label(t, x, y, color, size, alpha = 1, bold = true) { ctx.globalAlpha = alpha; ctx.fillStyle = color; ctx.font = `${bold ? 700 : 500} ${Math.round(size)}px ${FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(t, x, y); ctx.globalAlpha = 1; }
+let lastFont = '';
+function label(t, x, y, color, size, alpha = 1, bold = true) {
+  const f = `${bold ? 700 : 500} ${Math.round(size)}px ${FONT}`;
+  if (f !== lastFont || ctx.font !== f) { ctx.font = f; lastFont = f; }   // changer de police coûte cher : seulement si besoin
+  ctx.globalAlpha = alpha; ctx.fillStyle = color; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(t, x, y); ctx.globalAlpha = 1;
+}
 
 // ---------- HUD ----------
 const $ = id => document.getElementById(id);
@@ -1216,6 +1256,11 @@ function slotPrice(i, kind) { return Math.round(CFG.slotPrices[i] * KINDS[kind].
 const convertCost = (i, k) => Math.max(150, Math.round(slotPrice(i, k) * 0.3));
 const serverValue = (i, sv) => Math.round(slotPrice(i, sv.kind || 'std') * CFG.sellRatio);
 const MOVABLE = ['fan', 'ups', 'ac', 'solar', 'cache'];
+// priorité solaire : le courant du soleil est utilisé en premier, le réseau (et la facture) ne paie que le reste
+// priorité réseau : tout est facturé, mais le soleil recharge les onduleurs 2× plus vite (secours pour les coupures)
+const solarToggle = () => S.power.solarFirst !== false
+  ? { label: 'PRIO. RÉSEAU', tone: 'ghost', run: () => { S.power.solarFirst = false; save(); } }
+  : { label: 'PRIO. SOLAIRE', run: () => { S.power.solarFirst = true; save(); } };
 function infoFor(sel) {
   if (S.moving) return [`DÉPLACEMENT\nTouche une case vide du sol\npour y poser l'équipement.`, [{ label: 'ANNULER', tone: 'ghost', run: () => { S.moving = null; } }]];
   const P = S.power;
@@ -1236,7 +1281,8 @@ function infoFor(sel) {
     if (P.tripped && !P.autoClear) acts.push({ label: 'RÉARMER', tone: 'danger', run: rearm });
     if (P.upgrades < CFG.power.maxUpgrades) acts.push({ label: `+${CFG.power.upgrade} W`, sub: `${fmtN(subPrice())} $`,
       disabled: S.money < subPrice(), run: () => { if (buy(subPrice())) { P.upgrades++; P.cap += CFG.power.upgrade; save(); } } });
-    return [`TABLEAU — ${state}\n${fmtW(P.demand)} / ${fmtW(supply)}\nAbonnement ${P.upgrades}/${CFG.power.maxUpgrades}`, acts];
+    if (S.solars.length) acts.push(solarToggle());
+    return [`TABLEAU — ${state}\n${fmtW(P.demand)} / ${fmtW(supply)}${S.solars.length ? ` (dont ${fmtW(solarW())} solaire)` : ''}\nAbonnement ${P.upgrades}/${CFG.power.maxUpgrades}`, acts];
   }
   if (sel === 'dc') {
     if (!S.dc) {
@@ -1292,8 +1338,8 @@ function infoFor(sel) {
   if (sel && sel.kind === 'ac') return [`CLIMATISEUR — ${sel.on ? (sel.warm >= CFG.ac.warmup ? 'EN MARCHE' : 'DÉMARRAGE…') : 'ÉTEINT'}\nRefroidit 3 rangées entières\nConso ${fmtW(sel.on ? CFG.ac.power : 0)}`,
     [{ label: sel.on ? 'ÉTEINDRE' : 'ALLUMER', tone: sel.on ? 'ghost' : '', run: () => { sel.on = !sel.on; } },
      { label: 'VENDRE', sub: `+${fmtN(sel.paid * CFG.sellRatio)} $`, tone: 'ghost', run: () => sell(S.acs, sel, sel.paid) }]];
-  if (sel && sel.kind === 'solar') return [`PANNEAU SOLAIRE\nProduit ${fmtW(CFG.solar.watts * sunFactor())} en ce moment\n(jusqu'à ${CFG.solar.watts} W vers 13 h, 0 la nuit)`,
-    [{ label: 'VENDRE', sub: `+${fmtN(sel.paid * CFG.sellRatio)} $`, tone: 'ghost', run: () => sell(S.solars, sel, sel.paid) }]];
+  if (sel && sel.kind === 'solar') return [`PANNEAU SOLAIRE — ${S.power.solarFirst !== false ? 'priorité SOLAIRE' : 'priorité RÉSEAU'}\nProduit ${fmtW(CFG.solar.watts * sunFactor())} en ce moment\n${S.power.solarFirst !== false ? `Facture économisée : ${fmtN(S.stats.solarSaved || 0)} $` : 'Recharge les onduleurs 2× plus vite'}`,
+    [solarToggle(), { label: 'VENDRE', sub: `+${fmtN(sel.paid * CFG.sellRatio)} $`, tone: 'ghost', run: () => sell(S.solars, sel, sel.paid) }]];
   if (sel && sel.kind === 'cache') return [`CACHE — sert ${Math.round(Math.min(CFG.cache.max, CFG.cache.hit * S.caches.length) * 100)} % des pages web\nsans passer par les serveurs\nRéponses servies : ${fmtN(S.stats.cacheHits || 0)}`,
     [{ label: 'VENDRE', sub: `+${fmtN(sel.paid * CFG.sellRatio)} $`, tone: 'ghost', run: () => sell(S.caches, sel, sel.paid) }]];
   if (sel && sel.kind === 'ups') {
@@ -1475,7 +1521,7 @@ function renderMenu() {
     const st = S.stats, rows = [
       ['Jour', dayNumber()], ['Objectifs', `${S.goalsDone.length}/${GOALS.length}`], ['Actions (bourse)', `${META.shares} · ${META.ipos} entrée(s)`], ['Clients', fmtN(S.users)], ['Record de clients', fmtN(st.maxUsers)],
       ['Satisfaction', Math.round(S.rep) + ' %'], ['Requêtes traitées', fmtN(S.processed)], ['Requêtes perdues', fmtN(S.lost)],
-      ['Revenus actuels (net)', `${fmtN(Math.max(0, incomePerHour()))} $/h`], ['Argent gagné', fmtN(st.earned) + ' $'], ['Factures d\'électricité', fmtN(st.bills) + ' $'],
+      ['Revenus actuels (net)', `${fmtN(Math.max(0, incomePerHour()))} $/h`], ['Argent gagné', fmtN(st.earned) + ' $'], ['Factures d\'électricité', fmtN(st.bills) + ' $'], ['Économisé grâce au solaire', fmtN(st.solarSaved || 0) + ' $'],
       ['Surchauffes', st.crashes], ['Pannes (usure)', st.breakdowns || 0], ['Bridages (chaleur)', st.throttles || 0], ['Réparations', st.repairs || 0], ['Missions du jour réussies', st.missions || 0], ['Disjoncteur sauté', st.trips], ['Température max', Math.round(st.maxTemp) + ' °C'],
       ['Attaques bloquées', `${st.ddosBlocked}/${st.ddosTotal}`],
     ];
@@ -1599,7 +1645,7 @@ function serialize() {
     fans: S.fans.map(f => ({ c: f.c, r: f.r, speed: f.speed, filter: !!f.filter, blocked: !!f.blocked, paid: f.paid })),
     upses: S.upses.map(u => ({ c: u.c, r: u.r, charge: u.charge, paid: u.paid })),
     acs: S.acs.map(a => ({ c: a.c, r: a.r, on: a.on, paid: a.paid })), solars: S.solars.map(o => ({ c: o.c, r: o.r, paid: o.paid })), caches: S.caches.map(o => ({ c: o.c, r: o.r, paid: o.paid })),
-    power: { cap: S.power.cap, upgrades: S.power.upgrades, tripped: S.power.tripped, autoClear: !!S.power.autoClear, outage: S.power.outage },
+    power: { cap: S.power.cap, upgrades: S.power.upgrades, tripped: S.power.tripped, autoClear: !!S.power.autoClear, outage: S.power.outage, solarFirst: S.power.solarFirst !== false },
     T: S.T.map(t => Math.round(t * 10) / 10),
   };
 }
@@ -1629,15 +1675,26 @@ function startCatchup(seconds) {
   if (seconds < 5) return;
   const before = { money: S.money, users: S.users, processed: S.processed, lost: S.lost, rep: S.rep, stats: { ...S.stats } };
   catchup = { total: seconds, done: 0, before, log: [], lastBanner: S.banner };
+  popups.push = () => 0;                 // aucune animation à préparer pour des heures déjà passées
   if (seconds >= 8 * 3600) S.longAway = true;
   $('overlay').classList.remove('hidden');
   $('ov-btn').hidden = true;
   catchupChunk();
 }
+const OFFLINE_STATS = ['earned', 'bills', 'crashes', 'trips', 'ddosBlocked', 'ddosTotal', 'repairs', 'breakdowns', 'cacheHits', 'throttles', 'contractsDone', 'contractsFailed'];
+function offlineSnap() {
+  const v = { money: S.money, processed: S.processed, lost: S.lost, dcServed: S.dc ? S.dc.served || 0 : 0 };
+  for (const k of OFFLINE_STATS) v[k] = S.stats[k] || 0;
+  return { v };
+}
 function catchupChunk() {
   const C2 = catchup, dt = C2.total > 7200 ? 0.5 : 0.2, t0 = performance.now();   // longue absence : pas de 0,5 s (même résultat, 2,5× plus rapide)
-  while (C2.done < C2.total && performance.now() - t0 < 40) {   // 40 ms de calcul par image : l'écran reste fluide
-    const h = Math.min(dt, C2.total - C2.done); step(h); C2.done += h;
+  // Au-delà de 24 h : les 24 premières heures sont simulées en détail, la suite continue au rythme mesuré
+  // pendant les 12 dernières heures simulées (l'usine est alors stable) — mêmes gains, calcul 10× plus court pour une semaine.
+  const SIM = CFG.offline.fullSim, sim = Math.min(C2.total, SIM);
+  while (C2.done < sim && performance.now() - t0 < 120) {  // gros paquets de calcul : l'écran derrière n'est pas redessiné pendant ce temps
+    const h = Math.min(dt, sim - C2.done); step(h); C2.done += h;
+    if (C2.total > SIM && !C2.snap && C2.done >= SIM / 2) C2.snap = offlineSnap();
     if (S.banner && S.banner !== C2.lastBanner) {          // tout ce qui s'affiche en bandeau devient une ligne du journal
       const txt = S.banner.txt;
       if (!/^DANS \d|^NOUVEAU CONTRAT|^NOUVEAU TYPE|^FIN DE LA|^UN SERVEUR S'USE|^COUPURE : SITE/.test(txt) && (!C2.log.length || C2.log[C2.log.length - 1][1] !== txt))
@@ -1647,13 +1704,24 @@ function catchupChunk() {
   }
   popups.length = 0; S.particles = []; flash = 0;
   $('ov-title').textContent = companyName().toUpperCase();
-  $('ov-text').textContent = `Ton usine tourne en accéléré : ${fmtDur(C2.done)} / ${fmtDur(C2.total)}`;
-  $('ov-prog').hidden = false; $('ov-prog-bar').style.width = (C2.done / C2.total * 100).toFixed(1) + '%';
-  if (C2.done < C2.total) { setTimeout(catchupChunk, 0); return; }
+  $('ov-text').textContent = `Ton usine tourne en accéléré : ${fmtDur(C2.done)} / ${fmtDur(sim)}` + (C2.total > sim ? `\n(puis ${fmtDur(C2.total - sim)} au même rythme)` : '');
+  $('ov-prog').hidden = false; $('ov-prog-bar').style.width = (C2.done / sim * 100).toFixed(1) + '%';
+  if (C2.done < sim) { setTimeout(catchupChunk, 0); return; }
+  if (C2.total > C2.done) {                    // extrapolation du reste de l'absence
+    const now = offlineSnap(), span = C2.done - SIM / 2, extra = C2.total - C2.done, f = extra / span;
+    for (const k in now.v) {
+      const inc = (now.v[k] - C2.snap.v[k]) * f;
+      if (k === 'money') S.money += inc; else if (k === 'processed') S.processed += inc; else if (k === 'lost') S.lost += inc;
+      else if (k === 'dcServed') { if (S.dc) S.dc.served = (S.dc.served || 0) + inc; } else S.stats[k] = (S.stats[k] || 0) + inc;
+    }
+    for (const k of ['processed', 'lost']) S[k] = Math.round(S[k]);
+    for (const k of OFFLINE_STATS) if (S.stats[k] != null) S.stats[k] = Math.round(S.stats[k]);
+    S.t += extra; C2.extrapolated = extra; C2.done = C2.total;
+  }
   const b = C2.before, st = S.stats, du = S.users - b.users, d = k => (st[k] || 0) - (b.stats[k] || 0);
   const broken = S.servers.filter(sv => sv && sv.broken).length;
   $('ov-text').textContent = T(
-    `Absent ${fmtDur(C2.total)} (${fmtN(C2.total / CFG.dayLength)} jour(s) de jeu)\n\n` +
+    `Absent ${fmtDur(C2.total)} (${fmtN(C2.total / CFG.dayLength)} jour(s) de jeu)` + (C2.extrapolated > 600 ? `\n24 h simulées en détail, la suite au même rythme` : '') + `\n\n` +
     `Argent : ${S.money - b.money >= 0 ? '+' : ''}${fmtN(S.money - b.money)} $` + (d('bills') > 0 ? ` (dont ${fmtN(d('bills'))} $ de factures)` : '') + `\n` +
     `Revenus : ≈ ${fmtN(Math.max(0, (S.money - b.money) / C2.total * 3600))} $/h\n` +
     `Clients : ${du >= 0 ? '+' : '−'}${fmtN(Math.abs(du))} (${fmtN(S.users)})\n` +
@@ -1680,6 +1748,7 @@ function catchupChunk() {
       list.map(g => `<li class="${g.bad ? 'bad' : 'ok'}">${g.count > 1 ? `<b class="cnt">×${g.count}</b> ` : ''}${nice(g.t)} <span>${g.count > 1 ? 'dernier ' : ''}${g.last}</span></li>`).join('') : '');
   $('ov-goals').hidden = !(tally.length || log.length);
   $('ov-prog').hidden = true;
+  popups.push = pushPopup;
   $('ov-btn').textContent = 'CONTINUER'; $('ov-btn').hidden = false;
   catchup = null; save();
 }
@@ -1705,7 +1774,7 @@ let last = performance.now();
 function loop(now) {
   const dt = Math.min(0.1, (now - last) / 1000); last = now;
   if (!catchup) { let acc = dt; while (acc > 0) { const h = Math.min(0.02, acc); step(h); acc -= h; } }
-  draw(dt); if (S.started && !catchup) { drawTutoTarget(); stepTuto(dt); } updateHud();
+  if (!catchup) { draw(dt); if (S.started) { drawTutoTarget(); stepTuto(dt); } updateHud(); }   // pendant le rattrapage, l'écran est caché : on ne dessine rien
   requestAnimationFrame(loop);
 }
 
