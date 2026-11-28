@@ -158,6 +158,42 @@ function stepSaturation(dt) {
   const advice = worst === 'db' ? 'AJOUTE UN SERVEUR BDD' : worst === 'ai' ? 'AJOUTE UN SERVEUR GPU' : (worst === 'image' || worst === 'stream') ? 'AJOUTE UN GPU OU UN SERVEUR' : 'AJOUTE UN SERVEUR OU AMÉLIORE LE LOAD BALANCER';
   S.banner = { txt: `${REQ[worst].name.toUpperCase()} : ${n} PERDUES EN 10 s — ${advice}`, life: 4, bad: true }; S.satCool = S.t + 90;
 }
+function stepEconomy(dt) {
+  // R&D : un point toutes les 5 min de jeu
+  if ((S.rdAcc = (S.rdAcc || 0) + dt) >= 300) { S.rdAcc -= 300; S.rd = (S.rd || 0) + 1; if (!catchup) S.banner = { txt: '+1 POINT DE RECHERCHE (MENU → AMÉLIO.)', life: 2.5 }; }
+  // prêt : remboursé automatiquement chaque seconde
+  if (S.loan) { const p = Math.min(S.loan.left, S.loan.perSec * dt); S.money -= p; S.loan.left -= p; S.stats.bills += p; if (S.loan.left <= 0.5) { S.loan = null; if (!catchup) S.banner = { txt: 'PRÊT REMBOURSÉ', life: 2.5 }; } }
+  // assurance : prime à chaque minute de jeu
+  if (S.insured && (S.insAcc = (S.insAcc || 0) + dt) >= 60) { S.insAcc -= 60; const prem = insPremium(); S.money -= prem; S.stats.bills += prem; S.stats.insPaid = (S.stats.insPaid || 0) + prem; }
+  stepEndless(); stepWeekly();
+}
+const insPremium = () => Math.max(20, Math.round(incomePerHour() * 0.04 / 60));   // ≈ 4 % des revenus
+// ---------- 19. Objectifs infinis (quand les 18 sont faits) ----------
+function stepEndless() {
+  if (GOALS.some(g => !S.goalsDone.includes(g.id))) return;
+  const E = S.endless;
+  if (!E) { const n = (S.endlessN = (S.endlessN || 0) + 1), kind = ['users', 'proc', 'earn'][n % 3];
+    const goal = kind === 'users' ? Math.round(S.stats.maxUsers * 1.25 / 100) * 100 : kind === 'proc' ? Math.round(S.processed * 1.5 / 1000) * 1000 : Math.round(S.stats.earned * 1.5 / 1000) * 1000;
+    S.endless = { kind, goal, reward: Math.max(5000, Math.round(incomePerHour() * 0.5 / 100) * 100), n }; return; }
+  const cur = E.kind === 'users' ? S.users : E.kind === 'proc' ? S.processed : S.stats.earned;
+  if (cur >= E.goal) { S.money += E.reward; S.banner = { txt: `OBJECTIF BONUS ${E.n} : +${fmtN(E.reward)} $`, life: 3 }; sfx('goal'); S.endless = null; }
+}
+const endlessTxt = E => E.kind === 'users' ? `Atteindre ${fmtN(E.goal)} clients` : E.kind === 'proc' ? `Traiter ${fmtN(E.goal)} requêtes au total` : `Gagner ${fmtN(E.goal)} $ au total`;
+const endlessCur = E => E.kind === 'users' ? S.users : E.kind === 'proc' ? S.processed : S.stats.earned;
+// ---------- 20. Défi de la semaine ----------
+const weekKey = () => { const d = new Date(), j = new Date(d.getFullYear(), 0, 1); return `${d.getFullYear()}-S${Math.ceil(((d - j) / 864e5 + j.getDay() + 1) / 7)}`; };
+const WEEKLY = [
+  { id: 'proc',  txt: n => `Traiter ${fmtN(n)} requêtes cette semaine`,       stat: () => S.processed,          goal: () => Math.max(5000, Math.round(currentRate() * 3600 * 2 / 1000) * 1000) },
+  { id: 'earn',  txt: n => `Gagner ${fmtN(n)} $ cette semaine`,               stat: () => S.stats.earned,       goal: () => Math.max(20000, Math.round(incomePerHour() * 3 / 1000) * 1000) },
+  { id: 'ddos',  txt: n => `Bloquer ${n} attaques cette semaine`,             stat: () => S.stats.ddosBlocked,  goal: () => 60 },
+  { id: 'miss',  txt: n => `Réussir ${n} missions du jour cette semaine`,     stat: () => S.stats.missions || 0, goal: () => 9 },
+];
+function stepWeekly() {
+  if (!S.weekly || S.weekly.week !== weekKey()) { const W = WEEKLY[Math.floor(Math.random() * WEEKLY.length)];
+    S.weekly = { week: weekKey(), id: W.id, base: W.stat(), goal: W.goal(), reward: Math.max(3000, Math.round(incomePerHour() / 100) * 100), done: false }; }
+  const w = S.weekly, W = WEEKLY.find(x => x.id === w.id);
+  if (!w.done && W.stat() - w.base >= w.goal) { w.done = true; S.money += w.reward; S.banner = { txt: `DÉFI DE LA SEMAINE RÉUSSI : +${fmtN(w.reward)} $`, life: 3.5 }; sfx('goal'); }
+}
 let autoAcc = 0;
 function stepAutoBuy(dt) {
   if (!lvl('auto') || (autoAcc += dt) < 2) return; autoAcc = 0;
@@ -185,7 +221,7 @@ function stepDaily() {
 let achAcc = 0;
 function checkAch(dt) {
   if ((achAcc += dt) < 1) return; achAcc = 0;
-  stepDaily(); stepIncome(); stepAutoBuy(1); checkTips(); stepAutoFans(1); stepSaturation(1);
+  stepDaily(); stepIncome(); stepAutoBuy(1); checkTips(); stepAutoFans(1); stepSaturation(1); stepEconomy(1);
   for (const a of ACH) {
     if (META.ach.includes(a.id) || !a.ok()) continue;
     META.ach.push(a.id); saveMeta(); S.newAch = true;
@@ -216,11 +252,23 @@ function applyPerks() {
   if (hasPerk('room')) { S.expanded = true; try { floorCache = null; resize(); } catch {} }
   if (hasPerk('brand')) S.users = Math.max(S.users, 100);
 }
-const shareMoney = () => 1 + 0.1 * META.shares, shareUsers = () => 1 + 0.05 * META.shares;
+const shareMoney = () => (1 + 0.1 * META.shares) * (1 + 0.5 * (META.merges || 0)) * (S ? (S.tarif || 1) : 1), shareUsers = () => (1 + 0.05 * META.shares) * (S ? Math.pow(1 / (S.tarif || 1), 1.5) : 1);
+// Recherche (R&D) : 1 point toutes les 5 min de jeu, à dépenser dans des technologies (pour la partie en cours)
+const RESEARCH = [
+  { id: 'fastcode', name: 'Compilateur optimisé', txt: 'Serveurs 15 % plus rapides',            cost: 2 },
+  { id: 'bigqueue', name: 'Files élargies',       txt: '+2 places dans chaque file',            cost: 2 },
+  { id: 'cheapfix', name: 'Pièces détachées',     txt: 'Entretiens et réparations −50 %',        cost: 2 },
+  { id: 'coolchip', name: 'Puces basse chaleur',  txt: 'Serveurs −15 % de chaleur',              cost: 3 },
+  { id: 'greenpsu', name: 'Alimentations vertes', txt: 'Serveurs −15 % de watts',                cost: 3 },
+  { id: 'viral',    name: 'Bouche-à-oreille',     txt: '+20 % de nouveaux clients',              cost: 4 },
+  { id: 'dcopt',    name: 'Datacenter optimisé',  txt: 'Datacenter +25 % de débit',              cost: 4 },
+  { id: 'aiopt',    name: 'Modèles compressés',   txt: 'Requêtes IA ×1,5 $',                     cost: 5 },
+];
+const hasRes = id => S && (S.research || []).includes(id);
 const lvl = id => (S.upg && S.upg[id]) || 0;
 const upgCost = u => Math.round(u.cost * Math.pow(u.growth, lvl(u.id)));
 const coresN = () => CFG.server.cores + lvl('cores');
-const queueN = () => CFG.server.queue + 2 * lvl('queue');
+const queueN = () => CFG.server.queue + 2 * lvl('queue') + (hasRes('bigqueue') ? 2 : 0);
 const processT = () => CFG.request.process * Math.pow(0.9, lvl('speed'));
 const lbBufferN = () => CFG.lb.buffer + 5 * lvl('lbcap');
 const lbRateN = () => CFG.lb.rate + 10 * lvl('lbcap');
@@ -382,8 +430,9 @@ function typeList() {
   ts.tot = ts.reduce((a, t) => a + REQ[t].weight, 0); return ts;
 }
 function pickType(ts = typeList()) {
-  let x = Math.random() * ts.tot;
-  for (const t of ts) { x -= REQ[t].weight; if (x <= 0) return t; }
+  const wt = t => REQ[t].weight * (S.focus === t ? 2.5 : 1);   // marketing ciblé
+  let x = Math.random() * ts.reduce((a, t) => a + wt(t), 0);
+  for (const t of ts) { x -= wt(t); if (x <= 0) return t; }
   return 'web';
 }
 const tmo = q => REQ[q.type || 'web'].timeout;
@@ -412,7 +461,8 @@ const panel = { c: 0, r: 0, w: 2 };
 const firewall = { c: 2, r: 2, w: 2 };
 // Datacenter distant (fin de partie) : en haut à droite, il récupère le trafic qui déborde du load balancer
 const dcSite = { c: 4, r: 0, w: 2 };
-const dcRate = () => (S.dc ? S.dc.racks * CFG.dc.rackRate : 0);
+const dcRate = () => (S.dc ? Math.round(S.dc.racks * CFG.dc.rackRate * (hasRes('dcopt') ? 1.25 : 1) * (1 + 0.6 * (S.dc.regions || 0))) : 0);
+const regionPrice = () => [1500000, 5000000][(S.dc && S.dc.regions) || 0] || 0;
 const rackPrice = () => Math.round(CFG.dc.rackPrice * Math.pow(CFG.dc.rackGrowth, S.dc ? S.dc.racks - 1 : 0)); // posé sur le câble Internet, juste au-dessus du load balancer
 
 const canvas = document.getElementById('game');
@@ -446,7 +496,7 @@ function pointAt(p, d) {
 }
 
 function newServer() { return { queue: [], cores: [], incoming: 0, processed: 0, crashed: 0, off: false, level: 1 }; }
-const levelSpeed = sv => 1 + CFG.serverLevel.speed * ((sv.level || 1) - 1);
+const levelSpeed = sv => (1 + CFG.serverLevel.speed * ((sv.level || 1) - 1)) * (hasRes('fastcode') ? 1.15 : 1);
 const levelHeat = sv => 1 + CFG.serverLevel.heat * ((sv.level || 1) - 1);
 const levelCost = sv => Math.round(CFG.serverLevel.cost * Math.pow(CFG.serverLevel.growth, (sv.level || 1) - 1));
 
@@ -576,7 +626,7 @@ function burst(x, y, color) { if (catchup) return; for (let i = 0; i < 10; i++) 
 
 
 const serverRuns = sv => sv && !sv.off && !sv.broken && sv.crashed <= 0 && !S.power.tripped;
-const repairCost = (sv, i) => Math.round((CFG.wear.repair + CFG.wear.repairPct * CFG.slotPrices[i]) * (1 + 0.3 * ((sv.level || 1) - 1)) * (sv.broken ? 1.5 : Math.max(0.2, (sv.wear || 0) / 100)));
+const repairCost = (sv, i) => Math.round((CFG.wear.repair + CFG.wear.repairPct * CFG.slotPrices[i]) * (1 + 0.3 * ((sv.level || 1) - 1)) * (sv.broken ? 1.5 : Math.max(0.2, (sv.wear || 0) / 100)) * (hasRes('cheapfix') ? 0.5 : 1) * (S.insured ? 0 : 1));
 function repair(sv, i, auto) {
   const p = repairCost(sv, i); if (S.money < p) return false;
   S.money -= p; S.stats.bills += p; sv.wear = 0; sv.broken = false; sv.brokenFor = 0; S.stats.repairs = (S.stats.repairs || 0) + 1;
@@ -642,7 +692,7 @@ const solarW = () => S.solars.length * CFG.solar.watts * sunFactor();
 function serverWatts(sv) {
   if (!sv || sv.off || sv.broken || sv.crashed > 0) return 0;
   const P = CFG.power.server, size = coresN() / CFG.server.cores;   // plus de cœurs = plus de watts
-  return (P[0] + (P[1] - P[0]) * sv.cores.length / coresN()) * size * levelHeat(sv) * (kindOf(sv).heat || 1) * Math.pow(0.9, lvl('eco'));
+  return (P[0] + (P[1] - P[0]) * sv.cores.length / coresN()) * size * levelHeat(sv) * (kindOf(sv).heat || 1) * Math.pow(0.9, lvl('eco')) * (hasRes('greenpsu') ? 0.85 : 1);
 }
 function computeDemand() {
   let w = CFG.power.lb;
@@ -730,7 +780,7 @@ function stepHeat(dt) {
     if (!serverRuns(sv)) return;
     if (sv.throttled && !sv.cores.length) return;            // bridé et vide : en veille, il ne chauffe plus
     const load = sv.cores.length / coresN(), size = coresN() / CFG.server.cores;
-    T[idx(SLOTS[i].c, SLOTS[i].r)] += (H.idle + (H.full - H.idle) * load) * size * levelHeat(sv) * (kindOf(sv).heat || 1) * (sv.liquid ? 0.4 : 1) * dt;
+    T[idx(SLOTS[i].c, SLOTS[i].r)] += (H.idle + (H.full - H.idle) * load) * size * levelHeat(sv) * (kindOf(sv).heat || 1) * (sv.liquid ? 0.4 : 1) * (hasRes('coolchip') ? 0.85 : 1) * dt;
   });
   if (!S.power.tripped) { T[idx(lb.c, lb.r)] += H.lb * dt; T[idx(lb.c + 1, lb.r)] += H.lb * dt; }
   if (!S.power.tripped && S.firewall) { T[idx(firewall.c, firewall.r)] += CFG.firewall.heat * dt; T[idx(firewall.c + 1, firewall.r)] += CFG.firewall.heat * dt; }
@@ -910,11 +960,11 @@ function step(dt) {
     const bugF = sv.bug > 0 ? 0.5 : 1;
     for (const q of sv.cores) { q.left -= dt * speed * levelSpeed(sv) * bugF; q.age += dt; }
     for (const q of sv.cores.filter(q => q.left <= 0)) {
-      const fast = q.age <= tmo(q) / 2, g = gainPerReq() * REQ[q.type || 'web'].gain * (fast ? 1.5 : 1) * (q.vip ? 3 : 1) * (q.type === 'db' && storageFull() ? 0.5 : 1);
+      const fast = q.age <= tmo(q) / 2, g = gainPerReq() * REQ[q.type || 'web'].gain * (fast ? 1.5 : 1) * (q.vip ? 3 : 1) * (q.type === 'db' && storageFull() ? 0.5 : 1) * (q.type === 'ai' && hasRes('aiopt') ? 1.5 : 1);
       S.money += g; S.stats.earned += g;
       S.processed++; sv.processed++; sv.earned = (sv.earned || 0) + g;
       S.processedWindow.push(S.t);
-      const U = CFG.users, mk = Math.pow(1.15, lvl('marketing')) * shareUsers();
+      const U = CFG.users, mk = Math.pow(1.15, lvl('marketing')) * shareUsers() * (hasRes('viral') ? 1.2 : 1);
       S.users += (fast ? U.gainFast : U.gainSlow) * mk;
       S.rep += ((fast ? 100 : 60) - S.rep) * 0.005;   // satisfaction lissée sur ~200 requêtes
       if (Math.random() < 0.3) popups.push({ x, y: y - 0.1, txt: `+${g.toFixed(g % 1 ? 2 : 0).replace('.', ',')} $`, life: 0.7 });
@@ -1458,7 +1508,8 @@ function infoFor(sel) {
     }
     const D = S.dc;
     return [`DATACENTER — ${D.racks}/${CFG.dc.maxRacks} baies · ${dcRate()} req/s\nPrend le trafic quand le load balancer\nest à moitié plein · servies : ${fmtN(D.served || 0)}`,
-      D.racks < CFG.dc.maxRacks ? [{ label: '+1 BAIE', sub: `${fmtN(rackPrice())} $`, disabled: S.money < rackPrice(), run: () => { if (buy(rackPrice())) { D.racks++; save(); } } }] : []];
+      [D.racks < CFG.dc.maxRacks ? { label: '+1 BAIE', sub: `${fmtN(rackPrice())} $`, disabled: S.money < rackPrice(), run: () => { if (buy(rackPrice())) { D.racks++; save(); } } } : null,
+       (D.regions || 0) < 2 ? { label: `+ ${['USA', 'ASIE'][D.regions || 0]}`, sub: `${fmtN(regionPrice())} $`, disabled: S.money < regionPrice(), run: () => { if (buy(regionPrice())) { D.regions = (D.regions || 0) + 1; S.banner = { txt: `CLOUD MONDIAL : RÉGION ${['USA', 'ASIE'][D.regions - 1]} EN LIGNE (+60 % DE DÉBIT)`, life: 3.5 }; sfx('goal'); save(); } } } : null].filter(Boolean)];
   }
   if (sel === 'firewall') {
     const F = CFG.firewall, lv = S.firewall;
@@ -1649,7 +1700,7 @@ $('build-body').addEventListener('click', e => {
 });
 
 // ---------- Menu : améliorations, statistiques, options ----------
-let exportCode = '', importArmed = 0, importRaw = '';
+let exportCode = '', importArmed = 0, importRaw = '', mergeArmed = 0;
 let menuOpen = false, menuTab = 'upg', resetArmed = 0, ipoArmed = 0;
 function renderMenu() {
   document.querySelectorAll('#menu-tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === menuTab));
@@ -1657,12 +1708,20 @@ function renderMenu() {
   if (menuTab === 'upg') {
     const worn = S.servers.map((sv, i) => sv && !sv.broken && (sv.wear || 0) >= 30 ? i : -1).filter(i => i >= 0);
     const wornCost = worn.reduce((a, i) => a + repairCost(S.servers[i], i), 0);
+    const loanAmt = Math.max(1000, Math.round(incomePerHour() * 0.5 / 100) * 100);
+    const eco = `<div class="goal eco"><div class="goal-top"><b>Banque, assurance et tarifs</b><span></span></div>` +
+      (S.loan ? `<small>Prêt en cours : reste ${fmtN(S.loan.left)} $ à rembourser (automatique).</small>` : `<div class="perk"><div><b>Prêt</b><small>Reçois ${fmtN(loanAmt)} $ tout de suite, rembourse 120 % en 30 min (prélevé tout seul).</small></div><button data-loan="1">EMPRUNTER</button></div>`) +
+      `<div class="perk"><div><b>Assurance ${S.insured ? '(active)' : ''}</b><small>Entretiens et réparations gratuits contre ${fmtN(insPremium())} $ par minute de jeu.</small></div><button data-ins="1">${S.insured ? 'RÉSILIER' : 'SOUSCRIRE'}</button></div>` +
+      `<div class="perk"><div><b>Tarif : ×${(S.tarif || 1).toFixed(2).replace('.', ',')}</b><small>Plus cher = chaque requête rapporte plus, mais moins de nouveaux clients.</small></div><button data-tarif="1">CHANGER</button></div>` +
+      `<div class="perk"><div><b>Marketing ciblé : ${S.focus ? REQ[S.focus].name : 'aucun'}</b><small>Le type choisi arrive 2,5× plus souvent.</small></div><button data-focus="1">CHANGER</button></div></div>`;
+    const rd = `<div class="goal rdbox"><div class="goal-top"><b>Recherche (R&D)</b><span>${S.rd || 0} point(s)</span></div><small>+1 point toutes les 5 min de jeu. Valable pour la partie en cours.</small>` +
+      RESEARCH.map(x => { const own = hasRes(x.id); return `<div class="perk${own ? ' own' : ''}"><div><b>${x.name}</b><small>${x.txt}</small></div>${own ? '<span>✓</span>' : `<button data-res="${x.id}" ${(S.rd || 0) < x.cost ? 'disabled' : ''}>${x.cost} pt</button>`}</div>`; }).join('') + `</div>`;
     html = (worn.length ? `<div class="upg maint"><div class="upg-txt"><b>Tout entretenir</b><small>${worn.length} serveur(s) usé(s) à plus de 30 % — remis à neuf d'un coup.</small></div><button data-maint="1" ${S.money < wornCost ? 'disabled' : ''}>${fmtN(wornCost)} $</button></div>` : '') + (S.expanded ? '' : `<div class="upg room"><div class="upg-txt"><b>Agrandir la salle</b><small>Ajoute une 2e rangée de 4 emplacements de serveur en bas de la salle.</small></div>` +
       `<button data-room="1" ${S.money < CFG.roomPrice ? 'disabled' : ''}>${fmtN(CFG.roomPrice)} $</button></div>`) + UPGRADES.map(u => {
       const l = lvl(u.id), max = l >= u.max, cost = upgCost(u);
       return `<div class="upg"><div class="upg-txt"><b>${u.name}</b> <span class="lv">niv. ${l}/${u.max}</span><small>${u.desc}</small></div>` +
         `<button data-upg="${u.id}" ${max || S.money < cost ? 'disabled' : ''}>${max ? 'MAX' : fmtN(cost) + ' $'}</button></div>`;
-    }).join('');
+    }).join('') + rd + eco;
   } else if (menuTab === 'goals') {
     const open = GOALS.filter(g => !S.goalsDone.includes(g.id)).slice(0, 4);
     const gain = sharesFor(S.stats.maxUsers), ok = S.stats.maxUsers >= IPO_MIN && gain > 0;
@@ -1677,7 +1736,12 @@ function renderMenu() {
     const daily = `<div class="goal daily"><div class="goal-top"><b>Missions du jour</b><span>${dl.filter(m => m.done).length}/${dl.length} · nouvelles dans ${fmtDur(left)}</span></div>` +
       dl.map(m => { const M = MISSIONS.find(x => x.id === m.id), v = Math.min(m.goal, missionVal(m));
         return `<div class="mission${m.done ? ' done' : ''}"><div class="goal-top"><small>${m.done ? '✓ ' : ''}${M.txt(m.goal)}</small><span>+${fmtN(m.reward)} $</span></div><div class="bar"><div style="width:${(v / m.goal * 100).toFixed(1)}%"></div></div></div>`; }).join('') + `</div>`;
-    html = daily + ipo + shop + `<p class="opt">${S.goalsDone.length} / ${GOALS.length} objectifs atteints</p>` + open.map(g => {
+    const wk = S.weekly, WW = wk && WEEKLY.find(x => x.id === wk.id);
+    const weekly = wk ? `<div class="goal daily"><div class="goal-top"><b>Défi de la semaine</b><span>+${fmtN(wk.reward)} $</span></div><small>${wk.done ? '✓ ' : ''}${WW.txt(wk.goal)}</small><div class="bar"><div style="width:${Math.min(100, (WW.stat() - wk.base) / wk.goal * 100).toFixed(1)}%"></div></div></div>` : '';
+    const merge = META.ipos >= 1 ? `<div class="goal shop"><div class="goal-top"><b>Fusion d'entreprises</b><span>${META.merges || 0} fusion(s)</span></div><small>Après 3 entrées en bourse et 20 actions : fusionne avec un géant. Tes actions repartent à 0 (tes points de boutique restent), mais TOUS tes gains sont multipliés par 1,5 de plus, pour toujours.</small>` +
+      (META.ipos >= 3 && META.shares >= 20 ? `<button data-merge="1" class="ipo-btn">${mergeArmed > Date.now() ? 'TOUCHE ENCORE : FUSIONNER' : 'FUSIONNER'}</button>` : `<small>Progression : ${META.ipos}/3 entrées · ${META.shares}/20 actions</small>`) + `</div>` : '';
+    const endless = S.endless ? `<div class="goal"><div class="goal-top"><b>Objectif bonus ${S.endless.n} : ${endlessTxt(S.endless)}</b><span>+${fmtN(S.endless.reward)} $</span></div><div class="bar"><div style="width:${Math.min(100, endlessCur(S.endless) / S.endless.goal * 100).toFixed(1)}%"></div></div></div>` : '';
+    html = daily + weekly + ipo + merge + shop + endless + `<p class="opt">${S.goalsDone.length} / ${GOALS.length} objectifs atteints</p>` + open.map(g => {
       const pct = Math.min(100, g.cur() / g.goal * 100);
       return `<div class="goal"><div class="goal-top"><b>${g.txt}</b><span>+${fmtN(g.reward)} $</span></div><div class="bar"><div style="width:${pct.toFixed(1)}%"></div></div>` +
         `<small>${fmtN(Math.min(g.cur(), g.goal))} / ${fmtN(g.goal)}</small></div>`;
@@ -1780,6 +1844,17 @@ $('menu-body').addEventListener('click', e => {
     } else ipoArmed = Date.now() + 3000;
   }
   if (b.dataset.room) expandRoom();
+  if (b.dataset.loan && !S.loan) { const a = Math.max(1000, Math.round(incomePerHour() * 0.5 / 100) * 100); S.money += a; S.loan = { left: a * 1.2, perSec: a * 1.2 / 1800 }; S.banner = { txt: `PRÊT : +${fmtN(a)} $`, life: 2.5 }; }
+  if (b.dataset.ins) S.insured = !S.insured;
+  if (b.dataset.tarif) { const T2 = [0.8, 1, 1.25, 1.5]; S.tarif = T2[(T2.indexOf(S.tarif || 1) + 1) % T2.length]; }
+  if (b.dataset.focus) { const ts = [null, ...REQ_KEYS.filter(typeUnlocked)]; S.focus = ts[(ts.indexOf(S.focus || null) + 1) % ts.length]; }
+  if (b.dataset.res) { const x = RESEARCH.find(y => y.id === b.dataset.res); if (x && !hasRes(x.id) && (S.rd || 0) >= x.cost) { S.rd -= x.cost; (S.research = S.research || []).push(x.id); S.banner = { txt: `RECHERCHE : ${x.name.toUpperCase()}`, life: 2.5 }; sfx('goal'); } }
+  if (b.dataset.merge && META.ipos >= 3 && META.shares >= 20) {
+    if (mergeArmed > Date.now()) { META.merges = (META.merges || 0) + 1; META.shares = 0; saveMeta(); try { localStorage.removeItem(SAVE_KEY); } catch {}
+      const th = S.thermal; newGame(); S.thermal = th; S.started = true; S.tuto = 99; floorCache = null; resize();
+      S.banner = { txt: `FUSION ${META.merges} ! TOUS TES GAINS ×${(1 + 0.5 * META.merges).toFixed(1).replace('.', ',')} POUR TOUJOURS`, life: 4 }; sfx('goal'); mergeArmed = 0; menuOpen = false; $('menu').classList.add('hidden'); save();
+    } else mergeArmed = Date.now() + 3000;
+  }
   if (b.dataset.help) menuTab = 'help';
   if (b.dataset.back) menuTab = 'opt';
   if (b.dataset.maint) { let n = 0; S.servers.forEach((sv, i) => { if (sv && !sv.broken && (sv.wear || 0) >= 30 && repair(sv, i)) n++; }); if (n) { S.banner = { txt: `${n} SERVEUR(S) ENTRETENU(S)`, life: 2.5 }; save(); } }
@@ -1894,7 +1969,7 @@ function serialize() {
     v: 1, savedAt: Date.now(), t: S.t, money: S.money, users: S.users, rep: S.rep, mode: S.mode, upg: S.upg,
     processed: S.processed, lost: S.lost, stats: S.stats, nextEvent: S.nextEvent, firewall: S.firewall,
     viral: S.viral, heatwave: S.heatwave, expanded: S.expanded, goalsDone: S.goalsDone, contract: S.contract, nextContract: S.nextContract, hist: S.hist, tuto: S.tuto,
-    servers: S.servers.map(sv => sv && { off: sv.off, processed: sv.processed, crashed: sv.crashed, level: sv.level || 1, kind: sv.kind || 'std', earned: Math.round(sv.earned || 0), refurb: !!sv.refurb, liquid: !!sv.liquid, wear: Math.round((sv.wear || 0) * 100) / 100, broken: !!sv.broken, brokenFor: sv.brokenFor || 0 }), wearSeen: !!S.wearSeen, dbHint: !!S.dbHint, aiHint: !!S.aiHint, daily: S.daily || null, tipsSeen: S.tipsSeen || [], dc: S.dc ? { racks: S.dc.racks, served: S.dc.served || 0 } : null, lastCrash: S.lastCrash || 0, lastTrip: S.lastTrip || 0, typesSeen: S.typesSeen || [],
+    servers: S.servers.map(sv => sv && { off: sv.off, processed: sv.processed, crashed: sv.crashed, level: sv.level || 1, kind: sv.kind || 'std', earned: Math.round(sv.earned || 0), refurb: !!sv.refurb, liquid: !!sv.liquid, wear: Math.round((sv.wear || 0) * 100) / 100, broken: !!sv.broken, brokenFor: sv.brokenFor || 0 }), wearSeen: !!S.wearSeen, dbHint: !!S.dbHint, aiHint: !!S.aiHint, daily: S.daily || null, rd: S.rd || 0, rdAcc: S.rdAcc || 0, research: S.research || [], loan: S.loan || null, insured: !!S.insured, tarif: S.tarif || 1, focus: S.focus || null, endless: S.endless || null, endlessN: S.endlessN || 0, weekly: S.weekly || null, lb2Type: S.lb2Type || null, tipsSeen: S.tipsSeen || [], dc: S.dc ? { racks: S.dc.racks, served: S.dc.served || 0, regions: S.dc.regions || 0 } : null, lastCrash: S.lastCrash || 0, lastTrip: S.lastTrip || 0, typesSeen: S.typesSeen || [],
     fans: S.fans.map(f => ({ c: f.c, r: f.r, speed: f.speed, manual: !!f.manual, filter: !!f.filter, blocked: !!f.blocked, paid: f.paid })),
     upses: S.upses.map(u => ({ c: u.c, r: u.r, charge: u.charge, paid: u.paid })),
     acs: S.acs.map(a => ({ c: a.c, r: a.r, on: a.on, paid: a.paid })), solars: S.solars.map(o => ({ c: o.c, r: o.r, paid: o.paid })), caches: S.caches.map(o => ({ c: o.c, r: o.r, paid: o.paid })), gear: (S.gear || []).map(g => ({ kind: g.kind, c: g.c, r: g.r, paid: g.paid, fuel: g.fuel })),
@@ -1910,7 +1985,7 @@ function load() {
   newGame();
   Object.assign(S, { t: d.t, money: d.money, users: d.users, rep: d.rep, mode: d.mode, upg: d.upg || {}, processed: d.processed, lost: d.lost,
     stats: { ...S.stats, ...d.stats }, nextEvent: d.nextEvent, firewall: d.firewall, viral: d.viral || 0, heatwave: d.heatwave || 0,
-    expanded: !!d.expanded, goalsDone: d.goalsDone || [], contract: d.contract || null, nextContract: d.nextContract || CONTRACT.first, hist: d.hist || [], tuto: d.tuto == null ? 99 : d.tuto, typesSeen: d.typesSeen || [], wearSeen: !!d.wearSeen, dbHint: !!d.dbHint, aiHint: !!d.aiHint, daily: d.daily || null, tipsSeen: d.tipsSeen || [], dc: d.dc ? { racks: d.dc.racks, served: d.dc.served || 0, tokens: 0 } : null, lastCrash: d.lastCrash || 0, lastTrip: d.lastTrip || 0 });
+    expanded: !!d.expanded, goalsDone: d.goalsDone || [], contract: d.contract || null, nextContract: d.nextContract || CONTRACT.first, hist: d.hist || [], tuto: d.tuto == null ? 99 : d.tuto, typesSeen: d.typesSeen || [], wearSeen: !!d.wearSeen, dbHint: !!d.dbHint, aiHint: !!d.aiHint, daily: d.daily || null, rd: d.rd || 0, rdAcc: d.rdAcc || 0, research: d.research || [], loan: d.loan || null, insured: !!d.insured, tarif: d.tarif || 1, focus: d.focus || null, endless: d.endless || null, endlessN: d.endlessN || 0, weekly: d.weekly || null, lb2Type: d.lb2Type || null, tipsSeen: d.tipsSeen || [], dc: d.dc ? { racks: d.dc.racks, served: d.dc.served || 0, regions: d.dc.regions || 0, tokens: 0 } : null, lastCrash: d.lastCrash || 0, lastTrip: d.lastTrip || 0 });
   S.servers = d.servers.map(x => x && Object.assign(newServer(), x));
   while (S.servers.length < SLOTS.length) S.servers.push(null);
   S.fans = d.fans.map(f => ({ kind: 'fan', angle: 0, ...f }));

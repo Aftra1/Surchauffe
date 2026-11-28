@@ -225,3 +225,5 @@ body { display: flex; flex-direction: column; gap: 8px; padding: calc(env(safe-a
 .help p { font-size: 11.5px; line-height: 1.55; color: #9FB6DA; }
 .upg.maint { border-color: rgba(255,176,32,.55); }
 .upg.maint button { background: var(--accent-amber); }
+.goal.eco { border-color: rgba(0,255,170,.4); } .goal.rdbox { border-color: rgba(59,160,255,.5); } .goal.rdbox .goal-top span { color: var(--accent-cyan); }
+.perk button { min-width: 74px; }
