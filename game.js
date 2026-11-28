@@ -335,6 +335,32 @@ function updateAmbient() {
   amb.lp.frequency.setTargetAtTime(380 + 900 * heat + 300 * busy, actx.currentTime, 0.8);
 }
 setInterval(() => { try { updateAmbient(); } catch {} }, 500);
+// Musique : électro douce générée en direct (accords + arpège + petite basse), 92 BPM
+const MUSIC = { next: 0, step: 0, bus: null };
+const CHORDS = [[57, 60, 64], [53, 57, 60], [48, 52, 55], [55, 59, 62]];   // la min, fa, do, sol
+const midi = n => 440 * Math.pow(2, (n - 69) / 12);
+function musicNote(freq, t, dur, type, vol, cutoff) {
+  const o = actx.createOscillator(), g = actx.createGain(), f = actx.createBiquadFilter();
+  o.type = type; o.frequency.value = freq; f.type = 'lowpass'; f.frequency.value = cutoff;
+  g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(vol, t + Math.min(0.08, dur / 3)); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(f).connect(g).connect(MUSIC.bus); o.start(t); o.stop(t + dur + 0.05);
+}
+setInterval(() => {
+  try {
+    const on = actx && OPTS.sound && OPTS.music && !catchup && !document.hidden && S && S.started;
+    if (!on) { if (MUSIC.bus) MUSIC.bus.gain.setTargetAtTime(0, actx.currentTime, 0.3); return; }
+    if (!MUSIC.bus) { MUSIC.bus = actx.createGain(); MUSIC.bus.connect(actx.destination); MUSIC.next = actx.currentTime + 0.1; }
+    MUSIC.bus.gain.setTargetAtTime(0.5, actx.currentTime, 0.5);
+    const eighth = 60 / 92 / 2;
+    while (MUSIC.next < actx.currentTime + 0.4) {
+      const st = MUSIC.step, ch = CHORDS[Math.floor(st / 16) % 4], t = MUSIC.next;
+      if (st % 16 === 0) ch.forEach(n => musicNote(midi(n), t, eighth * 16, 'sawtooth', 0.018, 900));          // nappe
+      if (st % 4 === 0) musicNote(midi(ch[0] - 24), t, eighth * 1.6, 'triangle', 0.06, 400);                    // basse
+      if (st % 2 === 0 || Math.random() < 0.3) musicNote(midi(ch[(st * 3) % 3] + 12 + (st % 8 > 5 ? 7 : 0)), t, eighth * 0.9, 'square', 0.012, 2200);   // arpège
+      MUSIC.next += eighth; MUSIC.step++;
+    }
+  } catch {}
+}, 150);
 try { applyLook(); } catch {}
 function tone(freq, dur, type = 'sine', vol = 0.08, when = 0, slide = 0) {
   const t = actx.currentTime + when, o = actx.createOscillator(), g = actx.createGain();
@@ -350,6 +376,14 @@ const SFX = {
   crash: () => { tone(220, 0.5, 'sawtooth', 0.06, 0, 0.4); },
   trip:  () => { tone(120, 0.35, 'square', 0.07, 0, 0.5); tone(80, 0.4, 'sawtooth', 0.05, 0.05); },
   tap:   () => { tone(1400, 0.03, 'sine', 0.025); },
+  viral: () => { [440, 554, 659, 880].forEach((f, i) => tone(f, 0.1, 'square', 0.035, i * 0.05)); },
+  ddos:  () => { for (let i = 0; i < 5; i++) tone(180 + i * 40, 0.06, 'sawtooth', 0.04, i * 0.07); },
+  heat:  () => { tone(300, 0.6, 'sine', 0.05, 0, 1.6); },
+  power: () => { tone(400, 0.5, 'sawtooth', 0.05, 0, 0.25); },
+  bug:   () => { [900, 300, 900, 300].forEach((f, i) => tone(f, 0.05, 'square', 0.03, i * 0.06)); },
+  vip:   () => { [784, 988, 1175, 1568].forEach((f, i) => tone(f, 0.14, 'sine', 0.05, i * 0.07)); },
+  water: () => { for (let i = 0; i < 6; i++) tone(1200 - i * 120, 0.05, 'sine', 0.03, i * 0.05); },
+  ipo:   () => { [523, 659, 784, 1047, 1319, 1568].forEach((f, i) => tone(f, 0.25, 'triangle', 0.06, i * 0.11)); },
 };
 const VIBES = { alarm: [80, 60, 80], crash: [200], trip: [120, 80, 200], goal: [40, 40, 40], offer: [30] };
 function sfx(name) {
@@ -595,7 +629,9 @@ const EVENT_TXT = {
   leak: 'FUITE D\'EAU SUR UN CLIMATISEUR !',
   promo: 'LE CONCURRENT LANCE UNE PROMO',
 };
+const EVENT_SFX = { viral: 'viral', ddos: 'ddos', heatwave: 'heat', outage: 'power', bug: 'bug', vip: 'vip', leak: 'water', promo: 'alarm', fan: 'alarm' };
 function startEvent(e) {
+  sfx(EVENT_SFX[e.type] || 'alarm');
   if (e.type === 'bug') {
     const ids = S.servers.map((sv, i) => sv && serverRuns(sv) ? i : -1).filter(i => i >= 0); if (!ids.length) return;
     const i = ids[Math.floor(Math.random() * ids.length)]; S.servers[i].bug = e.dur;
@@ -642,7 +678,7 @@ function stepEvents(dt) {
     S.nextEvent = S.t + E.every[0] + Math.random() * (E.every[1] - E.every[0]);
   }
   // technicien : nettoie les ventilateurs bouchés tout seul
-  if (lvl('tech')) for (const f of S.fans) if (f.blocked && (f.blockedFor = (f.blockedFor || 0) + dt) >= (lvl('tech') > 1 ? 10 : 20)) { f.blockedFor = 0; cleanFan(f); }
+  if (lvl('tech')) for (const f of S.fans) if (f.blocked && (f.blockedFor = (f.blockedFor || 0) + dt) >= (lvl('tech') > 1 ? 10 : 20)) { f.blockedFor = 0; cleanFan(f); techWalk(f.c, f.r + 1); }
   if (S.viral > 0) S.viral -= dt;
   if (S.heatwave > 0 && (S.heatwave -= dt) <= 0) S.banner = { txt: 'FIN DE LA CANICULE', life: 2 };
   // DDoS : apparition et avancée des piques
@@ -734,7 +770,9 @@ const fiberCap = () => 60 + 40 * lvl('fiber');                                  
 const gensetW = () => (S.power.outage > 0 ? gearOf('genset').filter(g => g.fuel > 0).length * 1500 : 0);
 const offPeak = () => { const h = hourOfDay(); return h >= 22 || h < 6; };      // heures creuses : électricité 2× moins chère
 // Soleil : 0 la nuit, 1 vers 13 h
-const sunFactor = () => { const h = hourOfDay(); return h < 6 || h > 20 ? 0 : Math.sin(Math.PI * (h - 6) / 14); };
+const weather = () => { const d = dayNumber(); const x = Math.sin(d * 12.9898 + (S.seed || 0) * 7.1) * 43758.5453; const f = x - Math.floor(x); return f < 0.2 ? 'pluie' : f < 0.5 ? 'nuages' : 'soleil'; };   // météo du jour
+const weatherMult = () => ({ soleil: 1, nuages: 0.55, pluie: 0.25 })[weather()];
+const sunFactor = () => { const h = hourOfDay(); return h < 6 || h > 20 ? 0 : Math.sin(Math.PI * (h - 6) / 14) * weatherMult(); };
 const solarW = () => S.solars.length * CFG.solar.watts * sunFactor();
 
 // ---------- Énergie ----------
@@ -980,7 +1018,7 @@ function step(dt) {
     const x = SLOTS[i].c + 0.5, y = SLOTS[i].r;
     const t = tempAt(SLOTS[i].c, SLOTS[i].r);
     if (t > S.stats.maxTemp) S.stats.maxTemp = t;
-    if (sv.broken && (sv.brokenFor = (sv.brokenFor || 0) + dt) >= (lvl('tech') ? CFG.wear.techDelay : CFG.wear.support)) repair(sv, i, lvl('tech') ? 'TECHNICIEN' : 'SUPPORT');
+    if (sv.broken && (sv.brokenFor = (sv.brokenFor || 0) + dt) >= (lvl('tech') ? CFG.wear.techDelay : CFG.wear.support)) { if (repair(sv, i, lvl('tech') ? 'TECHNICIEN' : 'SUPPORT')) techWalk(SLOTS[i].c, SLOTS[i].r + 1); }
     if (sv.crashed > 0 || sv.off || sv.broken || S.power.tripped) {
       if (sv.crashed > 0) sv.crashed -= dt;
       for (const q of sv.queue) q.age += dt;
@@ -995,13 +1033,15 @@ function step(dt) {
       sv.cores.forEach(q => rescue(q) || loseRequest(x, y, q));
       sv.cores = [];
       popups.push({ x, y: y - 0.3, txt: 'SURCHAUFFE !', life: 1.6, bad: true });
+      if (!catchup) { for (let n = 0; n < 14; n++) { const a = -Math.PI / 2 + (Math.random() - 0.5) * 2.2, v = 1.5 + Math.random() * 3; S.particles.push({ x, y: y + 0.4, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: 0.6, color: n % 3 ? '#FFB020' : '#FFFFFF' }); }
+        for (let n = 0; n < 8; n++) S.particles.push({ x: x + (Math.random() - 0.5) * 0.6, y: y + 0.3, vx: (Math.random() - 0.5) * 0.4, vy: -0.6 - Math.random() * 0.6, life: 1.2, color: '#5A6478', smoke: true }); }
       return;
     }
     // usure : plus vite à pleine charge et quand il fait chaud
     const W = CFG.wear, ld = sv.cores.length / coresN();
     sv.wear = (sv.wear || 0) + (hasPerk('steel') ? 0.7 : 1) * (sv.refurb ? 2 : 1) * W.full * (W.idle + (1 - W.idle) * ld) * (1 + Math.max(0, t - W.hotFrom) / W.hotSpan) * dt;
     if (sv.wear >= W.warn && !S.wearSeen) { S.wearSeen = true; S.banner = { txt: 'UN SERVEUR S\'USE — TOUCHE-LE POUR L\'ENTRETENIR', life: 4 }; }
-    if (lvl('tech') > 1 && sv.wear >= 85) repair(sv, i, 'TECHNICIEN');
+    if (lvl('tech') > 1 && sv.wear >= 85 && repair(sv, i, 'TECHNICIEN')) techWalk(SLOTS[i].c, SLOTS[i].r + 1);
     if (sv.wear >= 100) {
       sv.wear = 100; sv.broken = true; sv.brokenFor = 0; S.stats.breakdowns = (S.stats.breakdowns || 0) + 1; sfx('crash');
       [...sv.cores, ...sv.queue].forEach(q => rescue(q) || loseRequest(x, y, q)); sv.cores = []; sv.queue = [];
@@ -1236,8 +1276,9 @@ function draw(dt) {
   if (S.thermal) drawThermal();
 
   // Câbles (sous les modules)
-  drawPath(PATH_IN, C.cable, true);
-  PATHS_OUT.forEach((p, i) => { if (i < 4 || S.expanded) drawPath(p, C.cable, !!S.servers[i]); });
+  drawPath(PATH_IN, (() => { const a = S.arrivedWindow.length / 3, f = a / Math.max(1, fiberCap()); return f > 0.9 ? '#FF4D4D' : f > 0.7 ? '#FFB020' : C.cable; })(), true);
+  const loadCol = f => f > 0.85 ? '#FF4D4D' : f > 0.6 ? '#FFB020' : f > 0.15 ? '#1FA97A' : C.cable;   // vert → orange → rouge
+  PATHS_OUT.forEach((p, i) => { if (i < 4 || S.expanded) { const sv = S.servers[i]; drawPath(p, sv ? loadCol((sv.cores.length + sv.queue.length + sv.incoming) / (coresN() + queueN())) : C.cable, !!sv); } });
 
   // Internet
   sprite('internet', internet.c, internet.r, 2, 1);
@@ -1390,6 +1431,10 @@ function draw(dt) {
     { const im = rasterTint((sv.level || 1) >= 5 ? 'serveur-elite' : (sv.level || 1) >= 3 ? 'serveur-pro' : 'serveur', cell, cell, skinTint()); if (im) ctx.drawImage(im, X(c), Y(SR), cell, cell); }
     if (sv.kind && sv.kind !== 'std') { const ic = raster('icone-' + (sv.kind === 'db' ? 'bdd' : 'gpu'), k(18), k(18)); if (ic) ctx.drawImage(ic, X(c) + k(38), Y(SR) + k(8), k(18), k(18)); }
     if (S.selected === i) selectRing(c, SR, 1, 1);
+    if (serverRuns(sv)) {                     // LED d'activité : plus le serveur travaille, plus elle clignote vite
+      const ld = (sv.cores.length + sv.queue.length) / (coresN() + queueN()), per = 900 - 780 * ld;
+      if ((performance.now() + i * 137) % per < per / 2) rr(X(c) + k(50), Y(SR) + k(51), k(5), k(3), k(1), ld > 0.7 ? C.amber : C.green, true);
+    }
     const nc = coresN(), cs = 24 / nc;
     for (let j = 0; j < nc; j++) {
       const on = j < sv.cores.length;
@@ -1450,8 +1495,17 @@ function draw(dt) {
     if (inFirewall(b.d)) continue;
     dot(...badPos(b), C.red);
   }
+  for (const T4 of S.techs || []) {                 // le technicien : aller (1 s), travail (1 s), retour (1 s)
+    T4.t += dt; const ph = T4.t < 1 ? T4.t : T4.t < 2 ? 1 : Math.max(0, 3 - T4.t);
+    const x = T4.x0 + (T4.x1 - T4.x0) * ph, y = T4.y0 + (T4.y1 - T4.y0) * ph, bob = Math.sin(T4.t * 18) * k(1.5);
+    ctx.fillStyle = '#FFB020'; ctx.beginPath(); ctx.arc(X(x), Y(y) - k(9) + bob, k(4), 0, Math.PI * 2); ctx.fill();          // casque
+    rr(X(x) - k(4), Y(y) - k(5) + bob, k(8), k(10), k(2), '#3BA0FF');                                                         // combinaison
+    if (T4.t >= 1 && T4.t < 2 && (performance.now() / 120 | 0) % 2) rr(X(x) + k(5), Y(y) - k(8), k(3), k(3), k(1), '#FFFFFF', true);   // étincelle d'outil
+  }
+  if (S.techs) S.techs = S.techs.filter(T4 => T4.t < 3);
   for (const p of S.particles) {
     p.life -= dt; p.x += p.vx * dt; p.y += p.vy * dt;
+    if (p.smoke) { ctx.globalAlpha = Math.max(0, p.life * 0.5); ctx.fillStyle = p.color; ctx.beginPath(); ctx.arc(X(p.x), Y(p.y), k(5 + (1.2 - p.life) * 10), 0, Math.PI * 2); ctx.fill(); ctx.globalAlpha = 1; continue; }
     ctx.globalAlpha = Math.max(0, p.life * 2); rr(X(p.x) - k(2), Y(p.y) - k(2), k(4), k(4), k(1), p.color); ctx.globalAlpha = 1;
   }
   S.particles = S.particles.filter(p => p.life > 0);
@@ -1674,7 +1728,7 @@ function infoFor(sel) {
 function updateHud() {
   const hd = hourOfDay(), h = Math.floor(hd), m = Math.floor((hd % 1) * 60);
   $('hud-time').textContent = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
-  $('hud-phase').textContent = `JOUR ${dayNumber()}${gameSpeed === 0 ? ' · ⏸' : gameSpeed > 1 ? ` · ×${gameSpeed}` : ''}`;
+  $('hud-phase').textContent = `${({ soleil: '☀', nuages: '⛅', pluie: '🌧' })[weather()]} JOUR ${dayNumber()}${gameSpeed === 0 ? ' · ⏸' : gameSpeed > 1 ? ` · ×${gameSpeed}` : ''}`;
   $('hud-rep').textContent = fmtN(S.users);
   $('hud-sat').textContent = `${Math.round(S.rep)} %`;
   $('hud-sat').style.color = S.rep < 50 ? '#FF5050' : S.rep < 75 ? '#FFB020' : '#00FFAA';
@@ -1746,6 +1800,23 @@ canvas.addEventListener('pointerdown', e => {
   if (!isReserved(c, r)) { S.selected = null; S.build = { c, r }; openBuild(); return; }
   S.selected = null;
 });
+function celebrate(title, sub) {                  // confettis plein écran pendant 4 s
+  const cv = document.createElement('canvas'); cv.id = 'confetti'; document.body.appendChild(cv);
+  const g = cv.getContext('2d'), W = cv.width = innerWidth, H = cv.height = innerHeight, cols = ['#00DCFF', '#00FFAA', '#FFB020', '#FF5CC8', '#A07CFF'];
+  const P = Array.from({ length: 160 }, () => ({ x: Math.random() * W, y: -Math.random() * H * 0.5, vx: (Math.random() - 0.5) * 3, vy: 2 + Math.random() * 4, r: Math.random() * 6, s: 4 + Math.random() * 6, c: cols[Math.floor(Math.random() * 5)] }));
+  const t0 = performance.now();
+  (function fr(now) {
+    const e = (now - t0) / 1000; g.clearRect(0, 0, W, H);
+    g.globalAlpha = Math.min(1, 4 - e); g.fillStyle = 'rgba(5,7,15,.55)'; g.fillRect(0, H * 0.36, W, H * 0.2);
+    g.textAlign = 'center'; g.fillStyle = '#FFB020'; g.font = `800 ${Math.round(Math.min(W / 12, 46))}px ${FONT}`; g.fillText(title, W / 2, H * 0.45);
+    g.fillStyle = '#E6F4FF'; g.font = `600 ${Math.round(Math.min(W / 26, 20))}px ${FONT}`; g.fillText(sub, W / 2, H * 0.51);
+    for (const p of P) { p.x += p.vx; p.y += p.vy; p.r += 0.1; g.fillStyle = p.c; g.save(); g.translate(p.x, p.y); g.rotate(p.r); g.fillRect(-p.s / 2, -p.s / 4, p.s, p.s / 2); g.restore(); }
+    if (e < 4) requestAnimationFrame(fr); else cv.remove();
+  })(t0);
+}
+function techWalk(c, r) {                         // petit technicien qui va jusqu'à la panne
+  if (catchup) return; (S.techs = S.techs || []).push({ x0: lb.c + 1, y0: lb.r + 1, x1: c + 0.5, y1: r + 0.5, t: 0 });
+}
 function cleanFan(f) {
   f.blocked = false; burst(f.c + 0.5, f.r + 0.5, '#99A1AD');
   popups.push({ x: f.c + 0.5, y: f.r - 0.1, txt: 'PROPRE !', life: 1 });
@@ -1990,7 +2061,7 @@ $('menu-body').addEventListener('click', e => {
       META.shares += gain; META.points = (META.points || 0) + gain; META.ipos++; saveMeta();
       try { localStorage.removeItem(SAVE_KEY); } catch {}
       const th = S.thermal; newGame(); S.thermal = th; S.started = true; S.tuto = 99; floorCache = null; resize();
-      S.banner = { txt: `ENTRÉE EN BOURSE ! +${gain} ACTION(S) · ${META.shares} AU TOTAL`, life: 4 }; sfx('goal');
+      S.banner = { txt: `ENTRÉE EN BOURSE ! +${gain} ACTION(S) · ${META.shares} AU TOTAL`, life: 4 }; sfx('ipo'); celebrate(`ENTRÉE EN BOURSE`, `+${gain} action(s) · ${META.shares} au total`);
       ipoArmed = 0; menuOpen = false; $('menu').classList.add('hidden'); save();
     } else ipoArmed = Date.now() + 3000;
   }

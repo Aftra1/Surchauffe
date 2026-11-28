@@ -245,3 +245,4 @@ body[data-theme="retro"] { --accent-cyan: #39FF6A; --accent-green: #B8FF3A; --ac
 body[data-theme="clair"] { --text: #14203F; --text-dim: #51607F; --chassis-dark: #E8EEFA; --chassis-base: #F4F7FD; --bay-empty: #DCE4F3; --room-bg: #C9D3E8; }
 body[data-theme="clair"] #info { color: #2A3A5F; }
 body[data-theme="clair"] .stat, body[data-theme="clair"] #gauges { background: #F4F7FD; }
+#confetti { position: fixed; inset: 0; z-index: 50; pointer-events: none; }
