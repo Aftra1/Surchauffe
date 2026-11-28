@@ -1,3 +1,8 @@
+/* Police embarquée : le jeu marche entièrement sans Internet */
+@font-face { font-family: 'JetBrains Mono'; font-style: normal; font-weight: 500; font-display: swap; src: url('assets/fonts/jetbrains-mono-latin-500-normal.woff2') format('woff2'); }
+@font-face { font-family: 'JetBrains Mono'; font-style: normal; font-weight: 600; font-display: swap; src: url('assets/fonts/jetbrains-mono-latin-600-normal.woff2') format('woff2'); }
+@font-face { font-family: 'JetBrains Mono'; font-style: normal; font-weight: 700; font-display: swap; src: url('assets/fonts/jetbrains-mono-latin-700-normal.woff2') format('woff2'); }
+@font-face { font-family: 'JetBrains Mono'; font-style: normal; font-weight: 800; font-display: swap; src: url('assets/fonts/jetbrains-mono-latin-800-normal.woff2') format('woff2'); }
 /* SURCHAUFFE — palette alignée sur les variables Figma « Surchauffe / Couleurs » */
 :root {
   --room-bg: #0B1020; --chassis-base: #1A2340; --chassis-dark: #0D1326; --chassis-edge: #3B5088; --bay-empty: #080D1C;
@@ -240,9 +245,14 @@ body { display: flex; flex-direction: column; gap: 8px; padding: calc(env(safe-a
 .journal li.bad { color: #FF8A8A; } .journal span { color: var(--text-dim); font-size: 10px; margin-right: 4px; }
 /* taille du texte */
 #hud, #gauges, #info, .menu-panel { zoom: var(--ui, 1); }
-/* thèmes */
-body[data-theme="retro"] { --accent-cyan: #39FF6A; --accent-green: #B8FF3A; --accent-violet: #39FF6A; --text: #C9FFD2; --text-dim: #5E9A6A; --chassis-dark: #050D07; --chassis-base: #0A160C; --room-bg: #030805; filter: saturate(1.1); }
-body[data-theme="clair"] { --text: #14203F; --text-dim: #51607F; --chassis-dark: #E8EEFA; --chassis-base: #F4F7FD; --bay-empty: #DCE4F3; --room-bg: #C9D3E8; }
-body[data-theme="clair"] #info { color: #2A3A5F; }
-body[data-theme="clair"] .stat, body[data-theme="clair"] #gauges { background: #F4F7FD; }
 #confetti { position: fixed; inset: 0; z-index: 50; pointer-events: none; }
+
+.seed { width: 100%; font: inherit; font-size: 12px; color: var(--text); background: var(--room-bg); border: 1px solid #3B5088; border-radius: 8px; padding: 9px 10px; outline: none; }
+.challenges { display: grid; gap: 6px; }
+.challenges button { font: inherit; text-align: left; color: var(--text); background: var(--chassis-base); border: 1px solid #24335C; border-radius: 10px; padding: 8px 10px; }
+.challenges b { display: block; font-size: 12px; color: var(--accent-violet); } .challenges small { font-size: 10.5px; color: var(--text-dim); }
+.row2 button.danger2 { background: var(--accent-red); color: #fff; }
+.opt.warn { color: var(--accent-amber); }
+table.ranks { width: 100%; font-size: 11px; border-collapse: collapse; }
+table.ranks th { text-align: left; color: var(--text-dim); font-weight: 600; padding: 4px 3px; }
+table.ranks td { padding: 5px 3px; border-top: 1px solid #1B2648; } table.ranks td small { display: block; color: var(--text-dim); font-size: 9.5px; }
