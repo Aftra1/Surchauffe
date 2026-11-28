@@ -1,0 +1,21 @@
+# SURCHAUFFE
+
+Jeu mobile (site web installable) : tu es l'admin de nuit d'une salle serveur. Fais passer les requêtes sans tout faire cramer.
+
+## Jouer sur ton téléphone
+1. Ouvre le lien GitHub Pages du dépôt dans Chrome (Android) ou Safari (iPhone).
+2. Menu ⋮ → **Ajouter à l'écran d'accueil** (iPhone : bouton Partager → Sur l'écran d'accueil).
+3. Lance-le depuis l'icône : plein écran, marche hors ligne.
+
+## Mettre en ligne (GitHub Pages)
+Settings → Pages → Source : *Deploy from a branch* → `main` / `(root)` → Save.
+
+## Avancement
+- [x] Étape 1 — prototype : grille, arrivée Internet, un serveur, requêtes web
+- [ ] Étape 2 — load balancer, plusieurs serveurs, files
+- [ ] Étape 3 — chaleur + ventilateurs
+- [ ] Étape 4 — énergie + PSU + onduleur
+- [ ] Étape 5 — nuit complète + étoiles
+
+Tous les réglages d'équilibrage sont en haut de `game.js` (objet `CFG`).
+À chaque mise à jour, change `VERSION` dans `sw.js`.

@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#0B1020">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>SURCHAUFFE</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header id="hud">
+    <div class="stat"><span class="lbl">HEURE</span><span id="hud-time">23:00</span></div>
+    <div class="stat"><span class="lbl">RÉPUTATION</span><span id="hud-rep">80 %</span></div>
+    <div class="stat"><span class="lbl">ARGENT</span><span id="hud-money">0 $</span></div>
+  </header>
+  <div id="gauges">
+    <div class="gauge"><span class="lbl">FLUX</span><div class="bar"><div id="g-flux"></div></div><span id="g-flux-txt">0/0</span></div>
+  </div>
+  <main id="stage"><canvas id="game"></canvas></main>
+  <footer id="info">Touchez le serveur pour voir son état.</footer>
+
+  <div id="overlay" class="hidden">
+    <div class="panel">
+      <h1 id="ov-title">SURCHAUFFE</h1>
+      <p id="ov-text">Admin de nuit. Fais passer les requêtes avant qu'elles expirent.</p>
+      <button id="ov-btn">COMMENCER LA NUIT</button>
+    </div>
+  </div>
+
+  <script src="game.js"></script>
+  <script>
+    if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+  </script>
+</body>
+</html>
