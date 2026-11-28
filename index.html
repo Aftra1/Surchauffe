@@ -13,7 +13,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=49">
+<link rel="stylesheet" href="style.css?v=50">
 </head>
 <body>
   <header id="hud">
@@ -32,7 +32,7 @@
       <button id="btn-thermal" aria-label="Vue thermique"><img src="assets/sprites/thermique.svg" alt=""></button>
     </div>
   </div>
-  <main id="stage"><canvas id="game"></canvas><div id="tuto" hidden><span id="tuto-txt"></span><button id="tuto-skip">PASSER</button></div></main>
+  <main id="stage"><canvas id="game"></canvas><button id="undo" hidden></button><div id="hovertip" hidden></div><div id="tuto" hidden><span id="tuto-txt"></span><button id="tuto-skip">PASSER</button></div></main>
   <footer id="info"><div id="info-text"></div><div id="info-actions"></div></footer>
 
   <div id="overlay" class="hidden">
@@ -67,7 +67,7 @@ Le jeu se sauvegarde tout seul, et ton usine continue de tourner quand il est fe
     </div>
   </div>
 
-  <script src="game.js?v=49"></script>
+  <script src="game.js?v=50"></script>
   <script>
     if ('serviceWorker' in navigator) {
       // Quand une nouvelle version du jeu est installée, on recharge une fois pour l'utiliser en entier

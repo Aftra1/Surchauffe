@@ -308,6 +308,7 @@ const GOALS = [
 ];
 // ---------- Sons (synthétisés, aucun fichier) et vibrations ----------
 const OPTS = (() => { try { return { sound: true, vibe: true, ...JSON.parse(localStorage.getItem('surchauffe-opts') || '{}') }; } catch { return { sound: true, vibe: true }; } })();
+function applyLook() { document.body.dataset.theme = OPTS.theme || 'neon'; document.documentElement.style.setProperty('--ui', OPTS.ui || 1); }
 const saveOpts = () => { try { localStorage.setItem('surchauffe-opts', JSON.stringify(OPTS)); } catch {} };
 let actx = null;
 // Ambiance : souffle de ventilation (bruit filtré) qui monte quand la salle chauffe et travaille
@@ -334,6 +335,7 @@ function updateAmbient() {
   amb.lp.frequency.setTargetAtTime(380 + 900 * heat + 300 * busy, actx.currentTime, 0.8);
 }
 setInterval(() => { try { updateAmbient(); } catch {} }, 500);
+try { applyLook(); } catch {}
 function tone(freq, dur, type = 'sine', vol = 0.08, when = 0, slide = 0) {
   const t = actx.currentTime + when, o = actx.createOscillator(), g = actx.createGain();
   o.type = type; o.frequency.setValueAtTime(freq, t); if (slide) o.frequency.exponentialRampToValueAtTime(freq * slide, t + dur);
@@ -512,6 +514,7 @@ const rackPrice = () => Math.round(CFG.dc.rackPrice * Math.pow(CFG.dc.rackGrowth
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
 let cell = 40, offX = 0, offY = 0;
+const view = { z: 1, x: 0, y: 0 };           // zoom et décalage (molette / clic droit sur PC)
 let S = null;
 
 // Câbles (coordonnées en cases)
@@ -880,8 +883,18 @@ function pickServer(q) {                       // appelée des milliers de fois 
   return bestP >= 0 ? bestP : best;
 }
 
+function notify(txt) {
+  if (!OPTS.notif || catchup || document.hasFocus() || !('Notification' in window) || Notification.permission !== 'granted') return;
+  try { navigator.serviceWorker && navigator.serviceWorker.ready.then(r => r.showNotification('SURCHAUFFE', { body: txt, icon: 'icons/icon-192.png', tag: 'srch' })).catch(() => new Notification('SURCHAUFFE', { body: txt })); } catch {}
+}
+function journal() {                             // chaque bandeau est noté dans le journal (80 derniers)
+  if (S.banner && S.banner !== S._jb) { S._jb = S.banner; const J = S.journal || (S.journal = []);
+    if (S.banner.bad && /PANNE|DISJONCT|SURCHAUFFE|ROMPU|COUPURE|FUITE/.test(S.banner.txt)) notify(S.banner.txt.charAt(0) + S.banner.txt.slice(1).toLowerCase());
+    if (!/^DANS \d|^VITESSE|^PAUSE|^IL FAUT/.test(S.banner.txt)) { J.push([`J${dayNumber()} ${String(Math.floor(hourOfDay())).padStart(2, '0')} h`, S.banner.txt, !!S.banner.bad]); if (J.length > 80) J.shift(); } }
+}
 function step(dt) {
   if (!S.running) return;
+  journal();
   if (S.banner && (S.banner.life -= dt) <= 0) S.banner = null;
   S.t += dt;
 
@@ -992,7 +1005,7 @@ function step(dt) {
     if (sv.wear >= 100) {
       sv.wear = 100; sv.broken = true; sv.brokenFor = 0; S.stats.breakdowns = (S.stats.breakdowns || 0) + 1; sfx('crash');
       [...sv.cores, ...sv.queue].forEach(q => rescue(q) || loseRequest(x, y, q)); sv.cores = []; sv.queue = [];
-      popups.push({ x, y: y - 0.3, txt: 'EN PANNE !', life: 1.6, bad: true });
+      popups.push({ x, y: y - 0.3, txt: 'EN PANNE !', life: 1.6, bad: true }); S.banner = { txt: `SERVEUR ${i + 1} EN PANNE (USURE)`, life: 3, bad: true };
       return;
     }
     const speed = speedFactor(t);
@@ -1078,8 +1091,9 @@ function resize() {
   const r = canvas.getBoundingClientRect(), dpr = Math.min(2, window.devicePixelRatio || 1);
   canvas.width = r.width * dpr; canvas.height = r.height * dpr;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  cell = Math.floor(Math.min(r.width / CFG.cols, r.height / ROWS()));
-  offX = Math.round((r.width - cell * CFG.cols) / 2); offY = Math.round((r.height - cell * ROWS()) / 2);
+  const base = Math.floor(Math.min(r.width / CFG.cols, r.height / ROWS()));
+  cell = Math.floor(base * view.z);
+  offX = Math.round((r.width - cell * CFG.cols) / 2 + view.x); offY = Math.round((r.height - cell * ROWS()) / 2 + view.y);
   floorCache = null;
 }
 const X = c => offX + c * cell, Y = r => offY + r * cell;
@@ -1343,6 +1357,11 @@ function draw(dt) {
     if (g.kind === 'storage') { const f = Math.min(1, storageNeed() / storageCap()); rr(x0 + k(6), y0 + k(42), k(36) * f, k(3), k(1), f >= 1 ? C.red : G.color); }
     if (S.selected === g) selectRing(g.c, g.r, 1, 1);
   }
+  if (drag && drag.on && drag.c >= 0 && drag.r >= 0 && drag.c < CFG.cols && drag.r < ROWS()) {
+    const ok = !isReserved(drag.c, drag.r) && !occupied(drag.c, drag.r);
+    ctx.fillStyle = ok ? 'rgba(0,220,255,.18)' : 'rgba(255,77,77,.18)'; ctx.strokeStyle = ok ? C.cyan : C.red; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.roundRect(X(drag.c) + 3, Y(drag.r) + 3, cell - 6, cell - 6, k(8)); ctx.fill(); ctx.stroke();
+  }
   if (S.slotSel != null) selectRing(SLOTS[S.slotSel].c, SLOTS[S.slotSel].r, 1, 1);
   if (S.build) {
     ctx.fillStyle = 'rgba(255,176,32,0.10)'; ctx.fillRect(X(S.build.c) + 2, Y(S.build.r) + 2, cell - 4, cell - 4);
@@ -1510,6 +1529,19 @@ $('info-actions').addEventListener('click', e => {
   const run = actionMap[b.dataset.i]; if (run) run();
 });
 
+let gameSpeed = 1;                               // 0 = pause, 1, 2 ou 4
+const SPEEDS = [1, 2, 4, 0];
+function cycleSpeed(dir = 1) { const i = SPEEDS.indexOf(gameSpeed); gameSpeed = SPEEDS[(i + dir + SPEEDS.length) % SPEEDS.length]; S.banner = { txt: gameSpeed ? `VITESSE ×${gameSpeed}` : 'PAUSE', life: 1.5 }; }
+let undo = null;                                 // dernier achat annulable pendant 5 s
+function offerUndo(txt, refund, revert) {
+  undo = { txt, refund, revert, until: performance.now() + 5000 };
+  const el = $('undo'); el.hidden = false; el.textContent = `↶ ANNULER : ${txt}`;
+}
+function doUndo() {
+  if (!undo || performance.now() > undo.until) return;
+  try { undo.revert(); } catch {}
+  S.money += undo.refund; S.banner = { txt: `ANNULÉ : ${undo.txt.toUpperCase()} (+${fmtN(undo.refund)} $)`, life: 2 }; undo = null; $('undo').hidden = true; S.selected = null; save();
+}
 function buy(price) {
   if (S.money < price) { S.banner = { txt: `IL FAUT ${fmtN(price)} $`, life: 1.5, bad: true }; return false; }
   S.money -= price; sfx('buy'); return true;
@@ -1541,6 +1573,7 @@ function infoFor(sel) {
         const p = slotPrice(i, k); if (!buy(p)) return;
         S.servers[i] = Object.assign(newServer(), { kind: k }); S.slotSel = null; S.selected = i;
         popups.push({ x: c + 0.5, y: r - 0.1, txt: `-${fmtN(p)} $`, life: 1, bad: true }); save();
+        offerUndo(`serveur ${KINDS[k].name}`, p, () => { const sv = S.servers[i]; if (sv) { [...sv.cores, ...sv.queue].forEach(q => S.lbBuffer.push(q)); S.servers[i] = null; } });
       } })),
       i > 0 ? { label: 'RECOND.', sub: `${fmtN(Math.round(slotPrice(i, 'std') * 0.5))} $`, tone: 'ghost', disabled: S.money < Math.round(slotPrice(i, 'std') * 0.5), run: () => {   // standard reconditionné : moitié prix, s'use 2× plus vite
         const p = Math.round(slotPrice(i, 'std') * 0.5); if (!buy(p)) return;
@@ -1641,7 +1674,7 @@ function infoFor(sel) {
 function updateHud() {
   const hd = hourOfDay(), h = Math.floor(hd), m = Math.floor((hd % 1) * 60);
   $('hud-time').textContent = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
-  $('hud-phase').textContent = `JOUR ${dayNumber()}`;
+  $('hud-phase').textContent = `JOUR ${dayNumber()}${gameSpeed === 0 ? ' · ⏸' : gameSpeed > 1 ? ` · ×${gameSpeed}` : ''}`;
   $('hud-rep').textContent = fmtN(S.users);
   $('hud-sat').textContent = `${Math.round(S.rep)} %`;
   $('hud-sat').style.color = S.rep < 50 ? '#FF5050' : S.rep < 75 ? '#FFB020' : '#00FFAA';
@@ -1674,7 +1707,7 @@ function updateHud() {
 
 // ---------- Entrées ----------
 canvas.addEventListener('pointerdown', e => {
-  if (!S.running) return;
+  if (!S.running || e.button > 0) return;
   const rc = canvas.getBoundingClientRect();
   const px = e.clientX - rc.left, py = e.clientY - rc.top;
   const c = Math.floor((px - offX) / cell), r = Math.floor((py - offY) / cell);
@@ -1754,6 +1787,8 @@ $('build-body').addEventListener('click', e => {
   if (GEAR[item.id]) { o = { kind: item.id, c, r, paid: p, fuel: 100 }; (S.gear = S.gear || []).push(o); }
   popups.push({ x: c + 0.5, y: r - 0.1, txt: `-${fmtN(p)} $`, life: 1, bad: true });
   closeBuild(); S.selected = o; save();
+  const list = { fan: S.fans, ups: S.upses, solar: S.solars, ac: S.acs, cache: S.caches }[o.kind] || S.gear;
+  offerUndo(item.name, p, () => { const ix = list.indexOf(o); if (ix >= 0) list.splice(ix, 1); });
 });
 
 // ---------- Menu : améliorations, statistiques, options ----------
@@ -1846,10 +1881,13 @@ function renderMenu() {
       ['Surchauffes', st.crashes], ['Pannes (usure)', st.breakdowns || 0], ['Bridages (chaleur)', st.throttles || 0], ['Réparations', st.repairs || 0], ['Missions du jour réussies', st.missions || 0], ['Clients pris par le concurrent', fmtN(S.rival ? S.rival.stolen : 0)], ['Bugs corrigés', st.bugsFixed || 0], ['Achats du gestionnaire', st.autoBuys || 0], ['Disjoncteur sauté', st.trips], ['Température max', Math.round(st.maxTemp) + ' °C'],
       ['Attaques bloquées', `${st.ddosBlocked}/${st.ddosTotal}`],
     ];
-    html = chartSVG() + `<table>${rows.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</table>`;
+    html = chartSVG() + `<table>${rows.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</table>` +
+      `<p class="opt-h">Journal</p><ul class="journal">${(S.journal || []).slice(-30).reverse().map(([w, t, bad]) => `<li class="${bad ? 'bad' : ''}"><span>${w}</span> ${t.charAt(0) + t.slice(1).toLowerCase()}</li>`).join('') || '<li>Rien pour l\'instant.</li>'}</ul>`;
   } else {
     html = `<div class="row2 toggles"><button data-opt="sound" class="${OPTS.sound ? '' : 'ghost'}">SONS : ${OPTS.sound ? 'OUI' : 'NON'}</button>` +
       `<button data-opt="vibe" class="${OPTS.vibe ? '' : 'ghost'}">VIBRATIONS : ${OPTS.vibe ? 'OUI' : 'NON'}</button></div>` +
+      `<div class="row2 toggles"><button data-notif="1" class="${OPTS.notif ? '' : 'ghost'}">NOTIFS : ${OPTS.notif ? 'OUI' : 'NON'}</button><button data-ui="1">TEXTE : ${Math.round((OPTS.ui || 1) * 100)} %</button></div>` +
+      `<div class="row2 toggles"><button data-themebtn="1">THÈME : ${({ neon: 'NÉON', retro: 'RÉTRO', clair: 'CLAIR' })[OPTS.theme || 'neon']}</button><button data-music="1" class="${OPTS.music ? '' : 'ghost'}">MUSIQUE : ${OPTS.music ? 'OUI' : 'NON'}</button></div>` +
       `<div class="row2 toggles"><button data-opt="ambient" class="${OPTS.ambient !== false ? '' : 'ghost'}">AMBIANCE : ${OPTS.ambient !== false ? 'OUI' : 'NON'}</button><span></span></div>` +
       `<button data-help="1" class="wide">COMMENT JOUER</button>` +
       `<p class="opt-h">Apparence des serveurs</p><div class="skins">` + SKINS.map(sk => { const ok = META.ach.length >= sk.need, on = (OPTS.skin || 'base') === sk.id;
@@ -1876,15 +1914,70 @@ document.addEventListener('keydown', e => {
     else { S.selected = null; S.slotSel = null; S.build = null; }
   } else if (k === 'm') { menuOpen ? $('menu-close').click() : $('btn-menu').click(); }
   else if (k === 't') $('btn-thermal').click();
+  else if (k === ' ' || k === 'p') { e.preventDefault(); gameSpeed = gameSpeed === 0 ? 1 : 0; S.banner = { txt: gameSpeed ? 'REPRISE' : 'PAUSE', life: 1.2 }; }
+  else if (k === '+' || k === '=') cycleSpeed(1);
+  else if (k === '-') cycleSpeed(-1);
+  else if ((e.ctrlKey || e.metaKey) && k === 'z') doUndo();
   else if ((k === 'enter' || k === ' ') && !$('overlay').classList.contains('hidden') && !$('ov-btn').hidden) { e.preventDefault(); $('ov-btn').click(); }
   else if (/^[1-8]$/.test(k) && S.running) { const i = +k - 1; if (i < (S.expanded ? 8 : 4)) { S.build = null; S.selected = S.servers[i] ? i : null; S.slotSel = S.servers[i] ? null : i; } }
   else if (menuOpen && ['a', 'o', 'c', 's'].includes(k)) { const tab = { a: 'upg', o: 'goals', c: 'contracts', s: 'stats' }[k]; document.querySelector(`[data-tab=${tab}]`)?.click(); }
 });
-if (MOUSE) canvas.addEventListener('pointermove', e => {
-  const rc = canvas.getBoundingClientRect();
-  const c = Math.floor((e.clientX - rc.left - offX) / cell), r = Math.floor((e.clientY - rc.top - offY) / cell);
-  canvas.style.cursor = c >= 0 && c < CFG.cols && r >= 0 && r < ROWS() ? 'pointer' : 'default';
+const cellAt = e => { const rc = canvas.getBoundingClientRect(); return [Math.floor((e.clientX - rc.left - offX) / cell), Math.floor((e.clientY - rc.top - offY) / cell), e.clientX - rc.left, e.clientY - rc.top]; };
+// 26. glisser-déposer : on appuie sur un équipement, on glisse, on lâche sur une case vide
+let drag = null;
+canvas.addEventListener('pointerdown', e => {
+  if (e.button !== 0 || !S.running) return;
+  const [c, r] = cellAt(e), o = fanAt(c, r) || upsAt(c, r) || equipAt(c, r);
+  drag = o && MOVABLE.includes(o.kind) ? { o, x: e.clientX, y: e.clientY, on: false, c, r } : null;
+}, { capture: true });
+window.addEventListener('pointermove', e => {
+  if (drag && !drag.on && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 12) drag.on = true;
+  if (drag && drag.on) { const [c, r] = cellAt(e); drag.c = c; drag.r = r; }
 });
+window.addEventListener('pointerup', () => {
+  if (!drag) return; const d = drag; drag = null;
+  if (!d.on) return;
+  const { o, c, r } = d;
+  if (c >= 0 && r >= 0 && c < CFG.cols && r < ROWS() && !isReserved(c, r) && !occupied(c, r)) { o.c = c; o.r = r; S.selected = o; burst(c + 0.5, r + 0.5, C.cyan); save(); }
+});
+// 27. zoom à la molette (PC), décalage au clic droit, double-clic droit = vue normale
+canvas.addEventListener('wheel', e => {
+  e.preventDefault();
+  const rc = canvas.getBoundingClientRect(), mx = e.clientX - rc.left, my = e.clientY - rc.top;
+  const wx = (mx - offX) / cell, wy = (my - offY) / cell;              // case sous la souris
+  view.z = Math.max(1, Math.min(2.5, view.z * (e.deltaY < 0 ? 1.12 : 1 / 1.12)));
+  if (view.z === 1) { view.x = 0; view.y = 0; resize(); return; }
+  resize(); view.x += mx - (offX + wx * cell); view.y += my - (offY + wy * cell); resize();
+}, { passive: false });
+let pan = null;
+canvas.addEventListener('contextmenu', e => e.preventDefault());
+canvas.addEventListener('pointerdown', e => { if (e.button === 2 || e.button === 1) pan = { x: e.clientX, y: e.clientY, vx: view.x, vy: view.y }; });
+window.addEventListener('pointermove', e => { if (pan) { view.x = pan.vx + e.clientX - pan.x; view.y = pan.vy + e.clientY - pan.y; resize(); } });
+window.addEventListener('pointerup', () => { pan = null; });
+canvas.addEventListener('dblclick', e => { if (view.z !== 1) { view.z = 1; view.x = 0; view.y = 0; resize(); } });
+// 33. info-bulles au survol (PC)
+function hoverText(c, r) {
+  const i = SLOTS.findIndex(sl => sl.c === c && sl.r === r && (sl.r < 9 || S.expanded));
+  if (i >= 0) { const sv = S.servers[i]; if (!sv) return `Emplacement ${i + 1} : ${fmtN(slotPrice(i, 'std'))} $`;
+    return `S${i + 1} ${kindOf(sv).name} niv. ${sv.level || 1} · ${Math.round(tempAt(c, r))} °C · file ${sv.queue.length}/${queueN()} · usure ${Math.round(sv.wear || 0)} %`; }
+  const o = fanAt(c, r) || upsAt(c, r) || equipAt(c, r);
+  if (o) return o.kind === 'fan' ? `Ventilateur vitesse ${o.speed}/3 · ${Math.round(tempAt(c, r))} °C` : o.kind === 'ups' ? `Onduleur ${Math.round(o.charge / CFG.power.ups.capacity * 100)} %` : o.kind === 'ac' ? 'Climatiseur' : o.kind === 'solar' ? `Panneau solaire ${fmtW(CFG.solar.watts * sunFactor())}` : o.kind === 'cache' ? 'Cache' : GEAR[o.kind] ? GEAR[o.kind].name : '';
+  if (r === lb.r && c >= lb.c && c < lb.c + 2) return `Load balancer · file ${S.lbBuffer.length}/${lbBufferN()}`;
+  if (r === panel.r && c >= panel.c && c < panel.c + 2) return `Tableau ${fmtW(S.power.demand)} / ${fmtW(supplyNow())}`;
+  if (r === firewall.r && c >= firewall.c && c < firewall.c + 2) return S.firewall ? `Pare-feu niv. ${S.firewall}` : 'Pare-feu (à installer)';
+  if (c >= 0 && r >= 0 && c < CFG.cols && r < ROWS() && !isReserved(c, r)) return `${Math.round(tempAt(c, r))} °C · case libre`;
+  return '';
+}
+if (MOUSE) canvas.addEventListener('pointermove', e => {
+  const [c, r, px, py] = cellAt(e), inside = c >= 0 && c < CFG.cols && r >= 0 && r < ROWS();
+  canvas.style.cursor = drag && drag.on ? 'grabbing' : inside ? 'pointer' : 'default';
+  const t = inside && !drag ? hoverText(c, r) : '', tip = $('hovertip');
+  if (!t) { tip.hidden = true; return; }
+  tip.hidden = false; tip.textContent = t; tip.style.left = Math.min(px + 14, canvas.clientWidth - tip.offsetWidth - 6) + 'px'; tip.style.top = (py + 16) + 'px';
+});
+canvas.addEventListener('pointerleave', () => { $('hovertip').hidden = true; });
+document.querySelector('#hud .stat').addEventListener('click', () => cycleSpeed());
+$('undo').addEventListener('click', doUndo);
 $('btn-menu').addEventListener('click', () => { $('menu-title').textContent = companyName().toUpperCase(); menuOpen = true; $('menu').classList.remove('hidden'); renderMenu(); });
 $('menu-close').addEventListener('click', () => { menuOpen = false; $('menu').classList.add('hidden'); });
 $('menu-tabs').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { menuTab = b.dataset.tab; renderMenu(); } });
@@ -1916,6 +2009,13 @@ $('menu-body').addEventListener('click', e => {
   if (b.dataset.help) menuTab = 'help';
   if (b.dataset.back) menuTab = 'opt';
   if (b.dataset.maint) { let n = 0; S.servers.forEach((sv, i) => { if (sv && !sv.broken && (sv.wear || 0) >= 30 && repair(sv, i)) n++; }); if (n) { S.banner = { txt: `${n} SERVEUR(S) ENTRETENU(S)`, life: 2.5 }; save(); } }
+  if (b.dataset.notif) {
+    if (!OPTS.notif && 'Notification' in window) Notification.requestPermission().then(p => { OPTS.notif = p === 'granted'; saveOpts(); if (p !== 'granted') S.banner = { txt: 'NOTIFICATIONS REFUSÉES PAR LE NAVIGATEUR', life: 2.5, bad: true }; });
+    else { OPTS.notif = false; saveOpts(); }
+  }
+  if (b.dataset.ui) { const U = [1, 1.15, 1.3, 0.9]; OPTS.ui = U[(U.indexOf(OPTS.ui || 1) + 1) % U.length]; saveOpts(); applyLook(); }
+  if (b.dataset.themebtn) { const T3 = ['neon', 'retro', 'clair']; OPTS.theme = T3[(T3.indexOf(OPTS.theme || 'neon') + 1) % T3.length]; saveOpts(); applyLook(); }
+  if (b.dataset.music) { OPTS.music = !OPTS.music; saveOpts(); }
   if (b.dataset.skin) { OPTS.skin = b.dataset.skin; saveOpts(); }
   if (b.dataset.export) { save(); exportCode = 'SRCH1.' + btoa(unescape(encodeURIComponent(JSON.stringify({ s: serialize(), m: META })))); }
   if (b.dataset.copy) { try { navigator.clipboard.writeText(exportCode); S.banner = { txt: 'CODE COPIÉ', life: 2 }; } catch { $('exp-code').select(); } }
@@ -1946,7 +2046,7 @@ $('menu-body').addEventListener('click', e => {
   }
   if (b.dataset.upg) {
     const u = UPGRADES.find(x => x.id === b.dataset.upg), cost = upgCost(u);
-    if (lvl(u.id) < u.max && buy(cost)) { S.upg[u.id] = lvl(u.id) + 1; S.banner = { txt: `${u.name.toUpperCase()} → NIVEAU ${S.upg[u.id]}`, life: 2 }; save(); }
+    if (lvl(u.id) < u.max && buy(cost)) { S.upg[u.id] = lvl(u.id) + 1; S.banner = { txt: `${u.name.toUpperCase()} → NIVEAU ${S.upg[u.id]}`, life: 2 }; save(); const id = u.id; offerUndo(u.name, cost, () => { S.upg[id] = Math.max(0, lvl(id) - 1); }); }
   }
   if (b.id === 'btn-reset') {
     if (resetArmed > Date.now()) { try { localStorage.removeItem(SAVE_KEY); } catch {} newGame(); S.started = true; resetArmed = 0; menuOpen = false; $('menu').classList.add('hidden'); save(); }
@@ -2035,7 +2135,7 @@ function serialize() {
     v: 1, savedAt: Date.now(), t: S.t, money: S.money, users: S.users, rep: S.rep, mode: S.mode, upg: S.upg,
     processed: S.processed, lost: S.lost, stats: S.stats, nextEvent: S.nextEvent, firewall: S.firewall,
     viral: S.viral, heatwave: S.heatwave, expanded: S.expanded, goalsDone: S.goalsDone, contracts: contracts(), investor: S.investor || null, nextInvestor: S.nextInvestor || 0, rival: S.rival || null, nextContract: S.nextContract, hist: S.hist, tuto: S.tuto,
-    servers: S.servers.map(sv => sv && { off: sv.off, processed: sv.processed, crashed: sv.crashed, level: sv.level || 1, kind: sv.kind || 'std', earned: Math.round(sv.earned || 0), refurb: !!sv.refurb, liquid: !!sv.liquid, wear: Math.round((sv.wear || 0) * 100) / 100, broken: !!sv.broken, brokenFor: sv.brokenFor || 0 }), wearSeen: !!S.wearSeen, dbHint: !!S.dbHint, aiHint: !!S.aiHint, daily: S.daily || null, rd: S.rd || 0, rdAcc: S.rdAcc || 0, research: S.research || [], loan: S.loan || null, insured: !!S.insured, tarif: S.tarif || 1, focus: S.focus || null, endless: S.endless || null, endlessN: S.endlessN || 0, weekly: S.weekly || null, lb2Type: S.lb2Type || null, tipsSeen: S.tipsSeen || [], dc: S.dc ? { racks: S.dc.racks, served: S.dc.served || 0, regions: S.dc.regions || 0 } : null, lastCrash: S.lastCrash || 0, lastTrip: S.lastTrip || 0, typesSeen: S.typesSeen || [],
+    servers: S.servers.map(sv => sv && { off: sv.off, processed: sv.processed, crashed: sv.crashed, level: sv.level || 1, kind: sv.kind || 'std', earned: Math.round(sv.earned || 0), refurb: !!sv.refurb, liquid: !!sv.liquid, wear: Math.round((sv.wear || 0) * 100) / 100, broken: !!sv.broken, brokenFor: sv.brokenFor || 0 }), wearSeen: !!S.wearSeen, dbHint: !!S.dbHint, aiHint: !!S.aiHint, daily: S.daily || null, journal: (S.journal || []).slice(-80), rd: S.rd || 0, rdAcc: S.rdAcc || 0, research: S.research || [], loan: S.loan || null, insured: !!S.insured, tarif: S.tarif || 1, focus: S.focus || null, endless: S.endless || null, endlessN: S.endlessN || 0, weekly: S.weekly || null, lb2Type: S.lb2Type || null, tipsSeen: S.tipsSeen || [], dc: S.dc ? { racks: S.dc.racks, served: S.dc.served || 0, regions: S.dc.regions || 0 } : null, lastCrash: S.lastCrash || 0, lastTrip: S.lastTrip || 0, typesSeen: S.typesSeen || [],
     fans: S.fans.map(f => ({ c: f.c, r: f.r, speed: f.speed, manual: !!f.manual, filter: !!f.filter, blocked: !!f.blocked, paid: f.paid })),
     upses: S.upses.map(u => ({ c: u.c, r: u.r, charge: u.charge, paid: u.paid })),
     acs: S.acs.map(a => ({ c: a.c, r: a.r, on: a.on, paid: a.paid })), solars: S.solars.map(o => ({ c: o.c, r: o.r, paid: o.paid })), caches: S.caches.map(o => ({ c: o.c, r: o.r, paid: o.paid })), gear: (S.gear || []).map(g => ({ kind: g.kind, c: g.c, r: g.r, paid: g.paid, fuel: g.fuel })),
@@ -2051,7 +2151,7 @@ function load() {
   newGame();
   Object.assign(S, { t: d.t, money: d.money, users: d.users, rep: d.rep, mode: d.mode, upg: d.upg || {}, processed: d.processed, lost: d.lost,
     stats: { ...S.stats, ...d.stats }, nextEvent: d.nextEvent, firewall: d.firewall, viral: d.viral || 0, heatwave: d.heatwave || 0,
-    expanded: !!d.expanded, goalsDone: d.goalsDone || [], contracts: d.contracts || (d.contract ? [{ id: 'old', trait: 'patient', penalty: 0, ...d.contract }] : []), investor: d.investor || null, nextInvestor: d.nextInvestor || 0, rival: d.rival || null, nextContract: d.nextContract || CONTRACT.first, hist: d.hist || [], tuto: d.tuto == null ? 99 : d.tuto, typesSeen: d.typesSeen || [], wearSeen: !!d.wearSeen, dbHint: !!d.dbHint, aiHint: !!d.aiHint, daily: d.daily || null, rd: d.rd || 0, rdAcc: d.rdAcc || 0, research: d.research || [], loan: d.loan || null, insured: !!d.insured, tarif: d.tarif || 1, focus: d.focus || null, endless: d.endless || null, endlessN: d.endlessN || 0, weekly: d.weekly || null, lb2Type: d.lb2Type || null, tipsSeen: d.tipsSeen || [], dc: d.dc ? { racks: d.dc.racks, served: d.dc.served || 0, regions: d.dc.regions || 0, tokens: 0 } : null, lastCrash: d.lastCrash || 0, lastTrip: d.lastTrip || 0 });
+    expanded: !!d.expanded, goalsDone: d.goalsDone || [], contracts: d.contracts || (d.contract ? [{ id: 'old', trait: 'patient', penalty: 0, ...d.contract }] : []), investor: d.investor || null, nextInvestor: d.nextInvestor || 0, rival: d.rival || null, nextContract: d.nextContract || CONTRACT.first, hist: d.hist || [], tuto: d.tuto == null ? 99 : d.tuto, typesSeen: d.typesSeen || [], wearSeen: !!d.wearSeen, dbHint: !!d.dbHint, aiHint: !!d.aiHint, daily: d.daily || null, journal: d.journal || [], rd: d.rd || 0, rdAcc: d.rdAcc || 0, research: d.research || [], loan: d.loan || null, insured: !!d.insured, tarif: d.tarif || 1, focus: d.focus || null, endless: d.endless || null, endlessN: d.endlessN || 0, weekly: d.weekly || null, lb2Type: d.lb2Type || null, tipsSeen: d.tipsSeen || [], dc: d.dc ? { racks: d.dc.racks, served: d.dc.served || 0, regions: d.dc.regions || 0, tokens: 0 } : null, lastCrash: d.lastCrash || 0, lastTrip: d.lastTrip || 0 });
   S.servers = d.servers.map(x => x && Object.assign(newServer(), x));
   while (S.servers.length < SLOTS.length) S.servers.push(null);
   S.fans = d.fans.map(f => ({ kind: 'fan', angle: 0, ...f }));
@@ -2171,7 +2271,8 @@ setInterval(save, 5000);
 let last = performance.now();
 function loop(now) {
   const dt = Math.min(0.1, (now - last) / 1000); last = now;
-  if (!catchup) { let acc = dt; while (acc > 0) { const h = Math.min(0.02, acc); step(h); acc -= h; } }
+  if (!catchup && gameSpeed > 0) { let acc = dt * gameSpeed; while (acc > 0) { const h = Math.min(0.02, acc); step(h); acc -= h; } }
+  if (undo && performance.now() > undo.until) { undo = null; $('undo').hidden = true; }
   if (!catchup) { draw(dt); if (S.started) { drawTutoTarget(); stepTuto(dt); } updateHud(); }   // pendant le rattrapage, l'écran est caché : on ne dessine rien
   requestAnimationFrame(loop);
 }
