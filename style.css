@@ -332,3 +332,10 @@ body.bignum #hud-money, body.bignum #hud-rep, body.bignum #hud-time { font-size:
   #world { inset: 10px calc(50% + var(--col) / 2 + 16px) 10px auto; width: min(620px, calc(50vw - var(--col) / 2 - 32px)); background: none; backdrop-filter: none; align-items: stretch; }
   #world .menu-panel { width: 100%; max-height: none; height: 100%; }
 }
+canvas.fw { position: fixed; inset: 0; pointer-events: none; z-index: 60; }
+.logo16 { width: 14px; height: 14px; vertical-align: -2px; margin-right: 6px; }
+#world-title .rkb { font-size: 9px; letter-spacing: .5px; color: var(--room-bg); background: var(--accent-amber); border-radius: 6px; padding: 2px 6px; vertical-align: 3px; margin-left: 4px; }
+#menu-body .code { font-size: 9px; word-break: break-all; color: var(--accent-cyan); font-weight: 600; }
+#menu-body .row3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 8px; }
+#menu-body .row3 button { font: inherit; font-size: 10px; font-weight: 800; border: 0; border-radius: 8px; padding: 9px 2px; background: var(--accent-green); color: var(--room-bg); }
+.linkbtn[hidden] { display: none; }
