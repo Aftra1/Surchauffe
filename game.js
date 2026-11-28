@@ -56,7 +56,7 @@ const CFG = {
   eventWarn: 5,
   viralMult: 2,
   heatwave: 8,                 // °C ajoutés à la salle pendant la canicule
-  ddos: { speed: 1.6, leakLoss: 1, leakHeat: 4 }, // vitesse (cases/s) · requêtes légitimes perdues et chaleur par pique qui passe
+  ddos: { speed: 2.5, leakLoss: 1, leakHeat: 4 }, // vitesse (cases/s) · requêtes légitimes perdues et chaleur par pique qui passe
   ac:    { price: 800, growth: 1.6, power: 600, cool: 4, warmup: 5, users: 150 },  // climatiseur : refroidit 3 rangées entières
   solar: { price: 500, growth: 1.5, watts: 350, users: 100 },                      // panneau solaire : W au plus fort du jour
   cache: { price: 600, growth: 1.8, power: 60, hit: 0.25, max: 0.6, users: 250 },  // cache : sert 25 % des pages web (max 60 %)
@@ -480,7 +480,8 @@ function stepEvents(dt) {
   }
   S.bad = S.bad.filter(b => !b.dead && b.d < LEN_IN);
 }
-const badPos = b => { const [x, y] = pointAt(PATH_IN, b.d); return [x + Math.sin(b.wob + b.d * 3) * 0.28, y]; };
+const badPos = b => pointAt(PATH_IN, b.d);   // les fichiers malveillants suivent le même câble que les autres
+const inFirewall = d => S.firewall && d > 1.06 && d < 1.94;   // à l'intérieur du pare-feu : caché par lui
 function burst(x, y, color) { for (let i = 0; i < 10; i++) { const a = Math.random() * Math.PI * 2, v = 1 + Math.random() * 2; S.particles.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: 0.5, color }); } }
 
 
@@ -1125,13 +1126,11 @@ function draw(dt) {
   });
 
   // Requêtes en mouvement
-  for (const q of S.inbound) dot(...pointAt(PATH_IN, q.d), REQ[q.type || 'web'].color);
+  for (const q of S.inbound) if (!inFirewall(q.d)) dot(...pointAt(PATH_IN, q.d), REQ[q.type || 'web'].color);
   for (const q of S.outbound) dot(...pointAt(PATHS_OUT[q.target], q.d), REQ[q.type || 'web'].color);
-  for (const b of S.bad) {
-    const [x, y] = badPos(b), sz = k(30), rot = performance.now() / 300 + b.wob;
-    ctx.save(); ctx.translate(X(x), Y(y)); ctx.rotate(rot); ctx.shadowColor = C.red; ctx.shadowBlur = k(10);
-    if (SPR['requete-malveillante']) ctx.drawImage(SPR['requete-malveillante'], -sz / 2, -sz / 2, sz, sz);
-    ctx.restore();
+  for (const b of S.bad) {                 // fichier malveillant : une requête normale, mais rouge
+    if (inFirewall(b.d)) continue;
+    dot(...badPos(b), C.red);
   }
   for (const p of S.particles) {
     p.life -= dt; p.x += p.vx * dt; p.y += p.vy * dt;
