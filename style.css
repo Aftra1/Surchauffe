@@ -126,3 +126,5 @@ body { display: flex; flex-direction: column; gap: 8px; padding: calc(env(safe-a
 .goal.ipo .goal-top span { color: var(--accent-amber); }
 .goal.ipo small { line-height: 1.55; }
 .ipo-btn { margin-top: 8px; width: 100%; font: inherit; font-size: 12px; font-weight: 800; color: var(--room-bg); background: var(--accent-amber); border: 0; border-radius: 8px; padding: 10px; }
+
+.okc { color: var(--accent-green); }

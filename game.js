@@ -156,7 +156,7 @@ function expandRoom() {
 }
 
 // ---------- Contrats clients ----------
-const CONTRACT = { first: 240, every: [180, 300], offerTime: 120, minUsers: 50, graceBad: 15 };
+const CONTRACT = { first: 240, every: [180, 300], offerTime: 120, minUsers: 50, graceBad: 30 };
 const CLIENT_NAMES = ['ShopMax', 'StreamFlix', 'BanqueÉclair', 'GameHub', 'InfoDirect', 'MétéoPlus', 'PixelStudio', 'LivrExpress', 'MusiCloud', 'SantéConnect'];
 function stepContracts(dt) {
   const K = S.contract;
@@ -175,8 +175,8 @@ function stepContracts(dt) {
   K.left -= dt;
   K.bad = S.rep < K.minSat ? K.bad + dt : 0;
   if (K.bad >= CONTRACT.graceBad) {                    // contrat rompu
-    S.users = Math.max(CFG.users.min, S.users - K.extra * 0.5);
-    S.banner = { txt: `CONTRAT ROMPU : ${K.name} PART (−${fmtN(K.extra * 0.5)} clients)`, life: 4, bad: true }; sfx('alarm');
+    S.users = Math.max(CFG.users.min, S.users - K.extra * 0.25);
+    S.banner = { txt: `CONTRAT ROMPU : ${K.name} PART (−${fmtN(K.extra * 0.25)} clients)`, life: 4, bad: true }; sfx('alarm');
     S.stats.contractsFailed = (S.stats.contractsFailed || 0) + 1;
     S.contract = null; S.nextContract = S.t + rand(CONTRACT.every); return;
   }
@@ -188,6 +188,9 @@ function stepContracts(dt) {
   }
 }
 const rand = ([a, b]) => a + Math.random() * (b - a);
+// capacité théorique de l'usine (requêtes/s) et charge au pic de la journée avec le contrat
+const capacity = () => S.servers.reduce((a, sv) => a + (sv && !sv.off ? coresN() / processT() * levelSpeed(sv) : 0), 0);
+const peakLoad = extra => (S.users + extra) / CFG.users.perReq * 1.2;
 const contractUsers = () => (S.contract && S.contract.state === 'active' ? S.contract.extra : 0);
 
 const subPrice = () => Math.round(CFG.power.upgradePrice * Math.pow(CFG.power.upgradeGrowth, S.power.upgrades));
@@ -590,7 +593,7 @@ function step(dt) {
       S.processedWindow.push(S.t);
       const U = CFG.users, mk = Math.pow(1.15, lvl('marketing')) * shareUsers();
       S.users += (fast ? U.gainFast : U.gainSlow) * mk;
-      S.rep += ((fast ? 100 : 60) - S.rep) * 0.02;
+      S.rep += ((fast ? 100 : 60) - S.rep) * 0.005;   // satisfaction lissée sur ~200 requêtes
       if (Math.random() < 0.3) popups.push({ x, y: y - 0.1, txt: `+${g.toFixed(g % 1 ? 2 : 0).replace('.', ',')} $`, life: 0.7 });
     }
     sv.cores = sv.cores.filter(q => q.left > 0);
@@ -614,7 +617,7 @@ function step(dt) {
 function loseRequest(x, y) {
   S.lost++;
   S.users = Math.max(CFG.users.min, S.users - CFG.users.lossLost);
-  S.rep += (0 - S.rep) * 0.02;
+  S.rep += (0 - S.rep) * 0.005;
   popups.push({ x, y: y - 0.1, txt: '-1 client', life: 0.9, bad: true });
   flash = 0.2;
 }
@@ -1108,7 +1111,7 @@ function renderMenu() {
       `<br><br>Contrats réussis : ${S.stats.contractsDone || 0} · rompus : ${S.stats.contractsFailed || 0}</p>`;
     else {
       const info = `<div class="goal-top"><b>${K.name}</b><span>+${fmtN(K.reward)} $</span></div>` +
-        `<small>+${fmtN(K.extra)} clients pendant ${Math.round(K.dur / 60)} min · satisfaction ≥ ${K.minSat} %<br>Si tu tiens : la prime + la moitié de ses clients restent.<br>Si la satisfaction reste sous ${K.minSat} % plus de ${CONTRACT.graceBad} s : rompu, tu perds ${fmtN(K.extra * 0.5)} clients.</small>`;
+        `<small>+${fmtN(K.extra)} clients pendant ${Math.round(K.dur / 60)} min · satisfaction ≥ ${K.minSat} %<br>Si tu tiens : la prime + la moitié de ses clients restent.<br>Si la satisfaction reste sous ${K.minSat} % plus de ${CONTRACT.graceBad} s : rompu, tu perds ${fmtN(K.extra * 0.25)} clients.<br>Charge au pic avec ce contrat : <b class="${peakLoad(K.extra) > capacity() * 0.8 ? 'warn' : 'okc'}">${peakLoad(K.extra).toFixed(1).replace('.', ',')} req/s</b> · ta capacité ≈ ${capacity().toFixed(0)} req/s</small>`;
       if (K.state === 'offer') html = `<div class="goal contract">${info}<p class="opt">Offre valable encore ${Math.ceil(K.expire)} s</p>` +
         `<div class="row2"><button data-k="yes">ACCEPTER</button><button data-k="no" class="ghost">REFUSER</button></div></div>`;
       else {
