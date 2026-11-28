@@ -246,7 +246,7 @@ function stepWorld(dt) {
       if (d && !d.crisis && rng() >= 0.2 * (d.sec || 0) && rng() >= Math.min(0.5, 0.05 * effN('sec'))) {   // la sécurité du site évite une partie des crises
         const risk = (CITY_X[d.city] || [])[1];
         const types = ['panne', ...(hasMega('sat') ? [] : ['coupure']), ...(rng() > (d.cool || 0) * 0.3 && !hasMega('sub') ? ['surchauffe', 'surchauffe'] : []), ...(risk ? [risk] : [])], type = types[Math.floor(rng() * types.length)];
-        d.crisis = { type, age: 0 }; logCrisis(d); S.banner = { txt: `CRISE À ${cityOf(d.city).name.toUpperCase()} : ${type.toUpperCase()} (OUVRE LA CARTE)`, life: 4, bad: true }; sfx('alarm');
+        d.crisis = { type, age: 0 }; logCrisis(d); S.banner = { txt: `CRISE À ${cityOf(d.city).name.toUpperCase()} : ${type.toUpperCase()} (TOUCHE ICI)`, life: 5, bad: true, city: d.city }; sfx('alarm');
       }
     }
   }
@@ -329,7 +329,7 @@ function showWin() {                               // écran de fin : Empire mon
   S.winPending = false;
   const w = W(), st = S.stats;
   $('ov-title').textContent = 'EMPIRE MONDIAL !';
-  $('ov-stars').hidden = true; $('ov-goals').hidden = true; $('ov-prog').hidden = true; $('ov-name').hidden = true;
+  $('ov-stars').hidden = true; $('ov-goals').hidden = true; $('ov-prog').hidden = true; $('ov-name').hidden = true; $('ov-more').hidden = true;
   $('ov-text').textContent = `${companyName()} est devenue la plus grande société du cloud de la planète.\n\n` +
     `Temps de jeu : ${fmtDur(S.t)} (jour ${dayNumber()})\n` +
     `Clients : ${fmtN(S.users)}\n` +
@@ -1831,17 +1831,22 @@ $('info-actions').addEventListener('click', e => {
 let gameSpeed = 1;                               // 0 = pause, 1, 2 ou 4
 const SPEEDS = [1, 2, 4, 0];
 function cycleSpeed(dir = 1) { const i = SPEEDS.indexOf(gameSpeed); gameSpeed = SPEEDS[(i + dir + SPEEDS.length) % SPEEDS.length]; S.banner = { txt: gameSpeed ? `VITESSE ×${gameSpeed}` : 'PAUSE', life: 1.5 }; }
+const undoStack = []; let bigArm = null, ecoSkip = false;
 let undo = null;                                 // dernier achat annulable pendant 5 s
 function offerUndo(txt, refund, revert) {
+  if (undo) { undoStack.push({ ...undo, until: performance.now() + 60000 }); if (undoStack.length > 10) undoStack.shift(); }
   undo = { txt, refund, revert, until: performance.now() + 5000 };
   const el = $('undo'); el.hidden = false; el.textContent = `↶ ANNULER : ${txt}`;
 }
 function doUndo() {
-  if (!undo || performance.now() > undo.until) return;
+  if (!undo || performance.now() > undo.until) { undo = null; while (undoStack.length && !undo) { const u = undoStack.pop(); if (performance.now() <= u.until) undo = u; } }
+  if (!undo) return;
   try { undo.revert(); } catch {}
   S.money += undo.refund; S.banner = { txt: `ANNULÉ : ${undo.txt.toUpperCase()} (+${fmtN(undo.refund)} $)`, life: 2 }; undo = null; $('undo').hidden = true; S.selected = null; save();
 }
 function buy(price) {
+  if (price >= 1e6 && price > S.money * 0.5 && S.money >= price && !catchup && OPTS.confirm !== false) { const now = performance.now();
+    if (!(bigArm && bigArm.p === price && now < bigArm.t)) { bigArm = { p: price, t: now + 3000 }; S.banner = { txt: `GROS ACHAT (${fmtN(price)} $) : TOUCHE ENCORE POUR CONFIRMER`, life: 2.5 }; return false; } bigArm = null; }
   if (S.money < price) { S.banner = { txt: `IL FAUT ${fmtN(price)} $`, life: 1.5, bad: true }; return false; }
   S.money -= price; sfx('buy'); return true;
 }
@@ -2206,7 +2211,7 @@ function renderMenu() {
       ['Attaques bloquées', `${st.ddosBlocked}/${st.ddosTotal}`],
     ];
     rows.unshift(...roomReport());
-    html = chartSVG() + `<table>${rows.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</table>` +
+    html = `<button data-xstats="1" class="wide ghost">EXPORTER LES STATISTIQUES (TABLEUR)</button>` + chartSVG() + `<table>${rows.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</table>` +
       `<p class="opt-h">Journal</p><ul class="journal">${(S.journal || []).slice(-30).reverse().map(([w, t, bad]) => `<li class="${bad ? 'bad' : ''}"><span>${w}</span> ${t.charAt(0) + t.slice(1).toLowerCase()}</li>`).join('') || '<li>Rien pour l\'instant.</li>'}</ul>`;
   } else {
     html = `<div class="row2 toggles"><button data-opt="sound" class="${OPTS.sound ? '' : 'ghost'}">SONS : ${OPTS.sound ? 'OUI' : 'NON'}</button>` +
@@ -2214,6 +2219,7 @@ function renderMenu() {
       `<div class="row2 toggles"><button data-notif="1" class="${OPTS.notif ? '' : 'ghost'}">NOTIFS : ${OPTS.notif ? 'OUI' : 'NON'}</button><button data-ui="1">TEXTE : ${Math.round((OPTS.ui || 1) * 100)} %</button></div>` +
       `<div class="row2 toggles"><button data-music="1" class="${OPTS.music ? '' : 'ghost'}">MUSIQUE : ${OPTS.music ? 'OUI' : 'NON'}</button><span></span></div>` +
       `<div class="row2 toggles"><button data-opt="ambient" class="${OPTS.ambient !== false ? '' : 'ghost'}">AMBIANCE : ${OPTS.ambient !== false ? 'OUI' : 'NON'}</button><span></span></div>` +
+      extOptsHTML() +
       `<button data-help="1" class="wide">COMMENT JOUER</button>` +
       `<p class="opt-h">Apparence des serveurs</p><div class="skins">` + SKINS.map(sk => { const ok = META.ach.length >= sk.need, on = (OPTS.skin || 'base') === sk.id;
         return `<button data-skin="${sk.id}" class="skin${on ? ' on' : ''}" ${ok ? '' : 'disabled'} style="--tint:${sk.tint || 'transparent'}"><i></i>${sk.name}<small>${ok ? (on ? 'choisie' : '') : `🔒 ${sk.need} succès`}</small></button>`; }).join('') + `</div>` +
@@ -2236,7 +2242,8 @@ function renderMenu() {
   }
   const body = $('menu-body');
   html = T(html);
-  if (body.dataset.html !== html) { body.innerHTML = html; body.dataset.html = html; }
+  if (body.dataset.html !== html) { body.innerHTML = html; body.dataset.html = html; addTitles(body); }
+  menuExtras();
 }
 // ---------- PC : raccourcis clavier + curseur ----------
 document.addEventListener('keydown', e => {
@@ -2412,7 +2419,8 @@ function renderWorld() {
         return `<div class="upg"><div class="upg-txt"><b>${m.name}</b><small>${m.txt}</small></div>` +
           `<button data-mega="${m.id}" ${own || lock || S.money < m.price ? 'disabled' : ''}>${own ? 'CONSTRUIT ✓' : lock ? `🔒 ${RANKS[5].name}` : fmtN(m.price) + ' $'}</button></div>`; }).join('');
   }
-  html = T(html); const body = $('world-body'); if (body.dataset.html !== html) { body.innerHTML = html; body.dataset.html = html; }
+  html = T(html); const body = $('world-body'); if (body.dataset.html !== html) { body.innerHTML = html; body.dataset.html = html; addTitles(body); }
+  worldBadges();
 }
 const fixPrice = () => Math.round(Math.max(2000, incomePerHour() * 0.02));
 function openWorld() { worldOpen = true; $('world').classList.remove('hidden'); renderWorld(); }
@@ -2422,7 +2430,7 @@ $('world-tabs').addEventListener('click', e => { const b = e.target.closest('but
 $('world-map').addEventListener('click', e => {
   const cv = $('world-map'), rc = cv.getBoundingClientRect(), mx = e.clientX - rc.left, my = e.clientY - rc.top;
   let best = null, bd = 28;
-  if (mapDragged) return;
+  if (mapDragged) return; bd = MOUSE ? 28 : 38;
   for (const c of CITIES) { if (c.secret && !c.secret()) continue; const [x, y] = mapXY(c.lon, c.lat, rc.width, rc.height), dd = Math.hypot(x - mx, y - my); if (dd < bd) { bd = dd; best = c; } }
   if (best) { wSel = best.id; renderWorld(); sfx('tap'); }
 });
@@ -2646,7 +2654,7 @@ function startCatchup(seconds) {
   // les événements en cours s'arrêtent : l'absence se passe au calme
   S.viral = 0; S.heatwave = 0; S.ddos = null; S.bad = []; S.pending = null; S.vip = null; S.servers.forEach(sv => sv && (sv.bug = 0));
   if (S.power.outage > 0) { S.power.outage = 0; if (S.power.tripped && S.power.autoClear) { S.power.tripped = false; S.power.autoClear = false; } }
-  const before = { money: S.money, users: S.users, processed: S.processed, lost: S.lost, rep: S.rep, stats: { ...S.stats } };
+  const goals0 = S.goalsDone.length; const before = { money: S.money, users: S.users, processed: S.processed, lost: S.lost, rep: S.rep, stats: { ...S.stats } };
   catchup = { total: seconds, done: 0, before, log: [], lastBanner: S.banner };
   popups.push = () => 0;                 // aucune animation à préparer pour des heures déjà passées
   if (seconds >= 8 * 3600) S.longAway = true;
@@ -2722,7 +2730,8 @@ function catchupChunk() {
   $('ov-goals').innerHTML = tally.map(x => `<li>${esc(T(x))}</li>`).join('') +
     (log.length ? `<li class="sep">Journal · ${groups.size} type(s) d'événement${groups.size > MAXL ? ` (${MAXL} plus récents)` : ''}</li>` +
       list.map(g => `<li class="${g.bad ? 'bad' : 'ok'}">${g.count > 1 ? `<b class="cnt">×${g.count}</b> ` : ''}${nice(g.t)} <span>${g.count > 1 ? 'dernier ' : ''}${g.last}</span></li>`).join('') : '');
-  $('ov-goals').hidden = !(tally.length || log.length);
+  $('ov-goals').hidden = true; $('ov-more').hidden = !(tally.length || log.length); $('ov-more').textContent = 'VOIR LE DÉTAIL';
+  if (S.goalsDone.length > (C2.goals0 || 0) || S.users > C2.before.users * 1.1) notify(`Pendant ton absence : ${fmtN(S.users - C2.before.users)} clients en plus${S.goalsDone.length > (C2.goals0 || 0) ? ` et ${S.goalsDone.length - C2.goals0} objectif(s) atteint(s)` : ''}`);
   $('ov-prog').hidden = true;
   popups.push = pushPopup;
   $('ov-btn').textContent = 'CONTINUER'; $('ov-btn').hidden = false;
@@ -2736,7 +2745,7 @@ $('ov-btn').addEventListener('click', () => {
   if (!$('ov-name').hidden) { META.company = ($('ov-name').value.trim() || 'Mon Hébergeur').slice(0, 24); saveMeta(); $('ov-name').hidden = true; }
   $('overlay').classList.add('hidden'); S.running = true; S.started = true; save();
 });
-const companyName = () => META.company || 'Mon Hébergeur';
+const companyName = () => (OPTS.streamer ? 'Mon entreprise' : META.company || 'Mon Hébergeur');
 // téléphone verrouillé / appli en arrière-plan : on sauvegarde, et au retour on rattrape le temps écoulé
 let hiddenAt = 0;
 document.addEventListener('visibilitychange', () => {
@@ -2752,7 +2761,7 @@ function loop(now) {
   const dt = Math.min(0.1, (now - last) / 1000); last = now;
   if (!catchup && gameSpeed > 0) { let acc = dt * gameSpeed; while (acc > 0) { const h = Math.min(0.02, acc); step(h); acc -= h; } }
   if (undo && performance.now() > undo.until) { undo = null; $('undo').hidden = true; }
-  if (!catchup) { draw(dt); if (S.started) { drawExt(); drawTutoTarget(); stepTuto(dt); } updateHud(); extHud(); }   // pendant le rattrapage, l'écran est caché : on ne dessine rien
+  if (!catchup) { if (!OPTS.eco || (ecoSkip = !ecoSkip)) { draw(dt); if (S.started) { drawExt(); drawTutoTarget(); } drawFPS(); } if (S.started) stepTuto(dt); updateHud(); extHud(); extUI(); stepUIWatch(); }   // pendant le rattrapage, l'écran est caché : on ne dessine rien
   requestAnimationFrame(loop);
 }
 
@@ -2810,6 +2819,7 @@ function extHud() {                               // 2. barre « prochaine étap
   if (nx) parts.push(`Rang ${nx.name} : ${fmtN(S.users)} / ${fmtN(nx.at)}`);
   if (g) parts.push(`Objectif : ${g.txt}`);
   if (bn) parts.push(`<b>Goulot : ${bn}</b>`);
+  if (MOUSE) parts.push(`${fmtN(incomePerHour())} $/h`);
   if (worldDCs().length && alertLevel() !== 'vert') parts.unshift(`<b>Alerte ${alertLevel()}</b>`);
   const html = parts.join(' · '); if (el.dataset.h !== html) { el.innerHTML = html; el.dataset.h = html; }
 }
@@ -2904,10 +2914,10 @@ function autoRacks(n) {                           // 24. ajoute des baies là o�
   if (k2) { sfx('buy'); S.banner = { txt: `${k2} BAIE(S) AJOUTÉE(S) LÀ OÙ IL EN MANQUE`, life: 2.5 }; }
 }
 function dcListHTML() {                           // 38/40. comparatif et classement des sites
-  const L = worldDCs().map(d => ({ d, inc: dcIncome(d) - dcUpkeep(d), cap: dcCap(d) })).sort((a, b) => b.inc - a.inc);
+  const SK = { inc: x => x.inc, cap: x => x.cap, racks: x => x.d.racks }[dcSort] || (x => x.inc), L = worldDCs().map(d => ({ d, inc: dcIncome(d) - dcUpkeep(d), cap: dcCap(d) })).sort((a, b) => SK(b) - SK(a));
   if (!L.length) return '<p class="opt">Aucun datacenter pour l\'instant.</p>';
   return `<button data-dc="autoracks" class="wide" ${S.money < rackPrice2() ? 'disabled' : ''}>RÉPARTIR 10 BAIES LÀ OÙ IL EN MANQUE</button>` +
-    `<table class="dclist"><tr><th>#</th><th>Site</th><th>Baies</th><th>Capacité</th><th>Bénéfice/h</th></tr>` +
+    `<table class="dclist"><tr><th>#</th><th>Site</th><th data-sort="racks">Baies${dcSort === 'racks' ? ' ▼' : ''}</th><th data-sort="cap">Capacité${dcSort === 'cap' ? ' ▼' : ''}</th><th data-sort="inc">Bénéfice/h${dcSort === 'inc' ? ' ▼' : ''}</th></tr>` +
     L.map((x, i) => `<tr data-city="${x.d.city}"><td>${i + 1}</td><td>${x.d.name || cityOf(x.d.city).name}${x.d.crisis ? ' ⚠' : ''}</td><td>${x.d.racks} · ${GENS[x.d.gen || 0].name}</td><td>${fmtN(x.cap)}</td><td class="${x.inc < 0 ? 'warn' : 'okc'}">${fmtN(x.inc * 3600)} $</td></tr>`).join('') + `</table><p class="opt">Touche une ligne pour ouvrir le site sur la carte.</p>`;
 }
 $('world-body').addEventListener('click', e => { const tr = e.target.closest('tr[data-city]'); if (tr) { wSel = tr.dataset.city; wTab = 'map'; renderWorld(); } });
@@ -2922,7 +2932,8 @@ $('world-body').addEventListener('click', e => { const tr = e.target.closest('tr
       const rc = cv.getBoundingClientRect(), mx = e.clientX - rc.left, my = e.clientY - rc.top; let best = null, bd = 18;
       for (const c of CITIES) { if (c.secret && !c.secret()) continue; const [x, y] = mapXY(c.lon, c.lat, rc.width, rc.height), dd = Math.hypot(x - mx, y - my); if (dd < bd) { bd = dd; best = c; } }
       const d = best && worldDCs().find(o => o.city === best.id);
-      cv.title = best ? `${best.name} (${REGIONS[best.reg].name}) · ${String(Math.floor(localHour(best.reg))).padStart(2, '0')} h` + (d ? ` · ${d.racks} baies · ${fmtN(dcCap(d))} clients${d.crisis ? ' · CRISE' : ''}` : cityOpen(best) ? ' · libre' : ' · verrouillée') : '';
+      const PR = S.world && S.world.last && S.world.last.per && S.world.last.per[best ? best.reg : ''];
+      cv.title = best ? `${best.name} (${REGIONS[best.reg].name}) · ${String(Math.floor(localHour(best.reg))).padStart(2, '0')} h${PR ? ` · demande région ${fmtN(PR.dem)} / capacité ${fmtN(PR.cap)}` : ''}` + (d ? ` · ${d.racks} baies · ${fmtN(dcCap(d))} clients${d.crisis ? ' · CRISE' : ''}` : cityOpen(best) ? ' · libre' : ' · verrouillée') : '';
     }
   });
   window.addEventListener('pointerup', () => { dragM = null; setTimeout(() => { mapDragged = false; }, 0); });
@@ -3254,6 +3265,135 @@ $('world-body').addEventListener('click', e => {
   if (a === 'freq') S.freq = id;
   save(); renderWorld();
 });
+
+// ---------- Lots G et H : interface téléphone et PC ----------
+const OPT_LIST = [['bottombar', 'BARRE D\'ONGLETS EN BAS'], ['onehand', 'MODE UNE MAIN'], ['bignum', 'GROS CHIFFRES'], ['eco', 'ÉCONOMIE DE BATTERIE'], ['confirm', 'CONFIRMER LES GROS ACHATS', true], ['fps', 'AFFICHER LES IMAGES/S'], ['streamer', 'MODE STREAMER (NOM CACHÉ)']];
+function extOptsHTML() {
+  return `<p class="opt-h">Affichage et confort</p>` + OPT_LIST.map(([k, n, def], i) => { const on = OPTS[k] === undefined ? !!def : !!OPTS[k];
+    return (i % 2 === 0 ? '<div class="row2 toggles">' : '') + `<button data-xo="${k}" class="${on ? '' : 'ghost'}">${n} : ${on ? 'OUI' : 'NON'}</button>` + (i % 2 === 1 || i === OPT_LIST.length - 1 ? (i % 2 === 0 ? '<span></span>' : '') + '</div>' : ''); }).join('') +
+    `<div class="row2 toggles"><button data-xo="fullscreen" class="ghost">PLEIN ÉCRAN</button><button data-xo="keys" class="ghost">RACCOURCIS CLAVIER</button></div>`;
+}
+function applyExtOpts() {
+  const B = document.body; B.classList.toggle('onehand', !!OPTS.onehand); B.classList.toggle('bignum', !!OPTS.bignum); B.classList.toggle('bottombar', !!OPTS.bottombar);
+  $('tabbar').hidden = !OPTS.bottombar;
+}
+$('menu-body').addEventListener('click', e => {
+  const b = e.target.closest('button[data-xo]'); if (!b) return; const k = b.dataset.xo;
+  if (k === 'fullscreen') { (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => {}); return; }
+  if (k === 'keys') { showKeys(); return; }
+  const def = (OPT_LIST.find(x => x[0] === k) || [])[2]; OPTS[k] = !(OPTS[k] === undefined ? !!def : OPTS[k]); saveOpts(); applyExtOpts(); sfx('tap'); renderMenu();
+});
+// 121. barre d'onglets en bas (option)
+$('tabbar').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; const t = b.dataset.go;
+  if (t === 'room') { if (worldOpen) $('world-close').click(); if (menuOpen) $('menu-close').click(); }
+  if (t === 'world' && (S.rank || 0) >= 1) { if (menuOpen) $('menu-close').click(); wTab = 'map'; openWorld(); }
+  if (t === 'team' && (S.rank || 0) >= 1) { if (menuOpen) $('menu-close').click(); wTab = 'staff'; openWorld(); }
+  if (t === 'menu') { if (worldOpen) $('world-close').click(); if (!menuOpen) $('btn-menu').click(); } });
+// 122. glisser pour changer d'onglet dans Société
+(() => { let sx = null, sy = 0; const el = $('world-body');
+  el.addEventListener('touchstart', e => { sx = e.touches[0].clientX; sy = e.touches[0].clientY; }, { passive: true });
+  el.addEventListener('touchend', e => { if (sx == null) return; const dx = e.changedTouches[0].clientX - sx, dy = e.changedTouches[0].clientY - sy; sx = null;
+    if (Math.abs(dx) > 70 && Math.abs(dx) > Math.abs(dy) * 2) { const T2 = ['map', 'staff', 'mkt', 'list', 'buy'], i = T2.indexOf(wTab); wTab = T2[(i + (dx < 0 ? 1 : T2.length - 1)) % T2.length]; renderWorld(); sfx('tap'); } }, { passive: true }); })();
+// 131. bouton « retour en haut »
+['menu-body', 'world-body'].forEach(id => { const el = $(id), up = document.createElement('button'); up.className = 'totop'; up.textContent = '↑'; up.hidden = true; el.parentElement.appendChild(up);
+  el.addEventListener('scroll', () => { up.hidden = el.scrollTop < 500; }, { passive: true }); up.addEventListener('click', () => { el.scrollTo({ top: 0, behavior: 'smooth' }); }); });
+// 132/133. recherche et filtre dans les améliorations (barre fixe au-dessus de la liste)
+let upgQuery = '', upgAffordable = false;
+$('upg-search').addEventListener('input', e => { upgQuery = e.target.value.trim().toLowerCase(); menuExtras(); });
+$('upg-afford').addEventListener('click', () => { upgAffordable = !upgAffordable; $('upg-afford').classList.toggle('ghost', !upgAffordable); menuExtras(); });
+function menuExtras() {
+  $('upg-tools').hidden = menuTab !== 'upg';
+  if (menuTab === 'upg') $('menu-body').querySelectorAll('.upg, .perk').forEach(r => { const txt = r.textContent.toLowerCase(), btn = r.querySelector('button');
+    r.style.display = (upgQuery && !txt.includes(upgQuery)) || (upgAffordable && (!btn || btn.disabled)) ? 'none' : ''; });
+  menuBadges();
+}
+// 134. pastilles sur les onglets
+function menuBadges() {
+  const set = (sel, on) => { const el = document.querySelector(sel); if (el) el.classList.toggle('badge', !!on); };
+  set('#menu-tabs [data-tab=contracts]', contracts().some(K => K.state === 'offer') || (S.investor && S.investor.state === 'offer'));
+  set('#menu-tabs [data-tab=fin]', chestReady());
+  set('#menu-tabs [data-tab=upg]', UPGRADES.some(u => lvl(u.id) < u.max && upgOpen(u) && S.money >= upgCost(u)));
+  set('#btn-menu', chestReady() || contracts().some(K => K.state === 'offer'));
+}
+function worldBadges() {
+  const set = (sel, on) => { const el = document.querySelector(sel); if (el) el.classList.toggle('badge', !!on); };
+  set('#world-tabs [data-wtab=map]', worldDCs().some(d => d.crisis) || (S.evts || []).some(e => e.choice && e.until > S.t));
+  set('#world-tabs [data-wtab=mkt]', ((S.world && S.world.deals) || []).some(D => D.state === 'offer'));
+}
+// 144. info-bulles : chaque bouton reprend la description de sa ligne
+function addTitles(root) { if (!MOUSE) return; root.querySelectorAll('.upg, .perk').forEach(r => { const sm = r.querySelector('small'); if (sm) r.querySelectorAll('button').forEach(b => { if (!b.title) b.title = sm.textContent; }); }); }
+// 136. bouton « tout réparer » / 137. bannière de crise cliquable
+let fixAllAt = 0;
+function extUI() {
+  const now = performance.now(); if (now - fixAllAt < 400) return; fixAllAt = now;
+  const broken = S.servers.map((sv, i) => (sv && sv.broken ? i : -1)).filter(i => i >= 0), cost = broken.reduce((a, i) => a + repairCost(S.servers[i], i), 0);
+  const fb = $('fixall'); fb.hidden = !broken.length; if (broken.length) fb.textContent = `🛠 TOUT RÉPARER (${broken.length}) — ${fmtN(cost)} $`;
+  worldBadges(); if (!menuOpen) menuBadges();
+  applyExtOpts();
+}
+$('fixall').addEventListener('click', () => { S.servers.forEach((sv, i) => { if (sv && sv.broken) repair(sv, i); }); save(); });
+canvas.addEventListener('pointerdown', e => {
+  const rc = canvas.getBoundingClientRect();
+  const by = Y(4) + k(44), my = e.clientY - rc.top;
+  if (S.banner && S.banner.city && my >= by - 6 && my <= by + k(26) + 6 && (S.rank || 0) >= 1) { wSel = S.banner.city; wTab = 'map'; openWorld(); e.stopImmediatePropagation(); }
+}, { capture: true });
+// 130. appui long sur la salle = info-bulle (téléphone)
+(() => { let t = null; canvas.addEventListener('pointerdown', e => { if (MOUSE) return; const [c, r] = cellAt(e); clearTimeout(t);
+    t = setTimeout(() => { const txt = typeof hoverText === 'function' ? hoverText(c, r) : ''; if (!txt) return; const tip = $('hovertip'); tip.textContent = txt; tip.hidden = false; tip.style.left = '10px'; tip.style.top = '10px'; if (OPTS.vibe && navigator.vibrate) navigator.vibrate(15); setTimeout(() => { tip.hidden = true; }, 2500); }, 550); });
+  ['pointerup', 'pointercancel', 'pointermove'].forEach(ev => canvas.addEventListener(ev, e => { if (ev !== 'pointermove' || Math.abs(e.movementX) + Math.abs(e.movementY) > 4) clearTimeout(t); })); })();
+// 126. trésorerie négative → notification
+let negNotified = false;
+function stepUIWatch() { if (S.money < 0 && !negNotified) { negNotified = true; notify('Trésorerie négative : tes employés risquent de démissionner'); } if (S.money > 0) negNotified = false; }
+// 141/142/146/147/149/152. PC : raccourcis
+let hoverCell = null, clip = null, selBox = null, multiSel = [];
+canvas.addEventListener('pointermove', e => { const [c, r] = cellAt(e); hoverCell = [c, r]; if (selBox) { selBox.c1 = c; selBox.r1 = r; } });
+canvas.addEventListener('pointerdown', e => { if (e.shiftKey && e.button === 0) { const [c, r] = cellAt(e); selBox = { c0: c, r0: r, c1: c, r1: r }; multiSel = []; e.stopImmediatePropagation(); } }, { capture: true });
+window.addEventListener('pointerup', () => { if (!selBox) return; const b = selBox; selBox = null; const [ca, cb] = [Math.min(b.c0, b.c1), Math.max(b.c0, b.c1)], [ra, rb] = [Math.min(b.r0, b.r1), Math.max(b.r0, b.r1)];
+  multiSel = [...S.fans, ...S.upses, ...S.acs, ...S.solars, ...S.caches, ...(S.gear || [])].filter(o => o.c >= ca && o.c <= cb && o.r >= ra && o.r <= rb);
+  if (multiSel.length) S.banner = { txt: `${multiSel.length} ÉQUIPEMENT(S) SÉLECTIONNÉ(S) : FLÈCHES POUR DÉPLACER, SUPPR POUR VENDRE`, life: 3.5 }; });
+function moveMulti(dc, dr) {
+  const ok = multiSel.every(o => { const c = o.c + dc, r = o.r + dr; return c >= 0 && r >= 0 && c < CFG.cols && r < ROWS() && !isReserved(c, r) && (!occupied(c, r) || multiSel.some(x => x.c === c && x.r === r)); });
+  if (!ok) { S.banner = { txt: 'IMPOSSIBLE : UNE CASE EST DÉJÀ PRISE', life: 1.5, bad: true }; return; } multiSel.forEach(o => { o.c += dc; o.r += dr; }); save();
+}
+document.addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+  const k = e.key;
+  if (worldOpen && /^[1-5]$/.test(k)) { e.stopImmediatePropagation(); wTab = ['map', 'staff', 'mkt', 'list', 'buy'][+k - 1]; renderWorld(); return; }
+  if (k === '?') { showKeys(); return; }
+  if (k === 'f' || k === 'F') { if (!e.ctrlKey && !e.metaKey) (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => {}); return; }
+  if (multiSel.length && k.startsWith('Arrow')) { e.preventDefault(); e.stopImmediatePropagation(); moveMulti(k === 'ArrowLeft' ? -1 : k === 'ArrowRight' ? 1 : 0, k === 'ArrowUp' ? -1 : k === 'ArrowDown' ? 1 : 0); return; }
+  if (multiSel.length && (k === 'Delete' || k === 'Backspace')) { let back = 0; for (const o of multiSel) { const L = o.kind === 'fan' ? S.fans : o.kind === 'ups' ? S.upses : o.kind === 'ac' ? S.acs : o.kind === 'solar' ? S.solars : o.kind === 'cache' ? S.caches : S.gear;
+      const i = L.indexOf(o); if (i >= 0) { L.splice(i, 1); back += Math.round((o.paid || 0) * sellRatio()); } } S.money += back; S.banner = { txt: `${multiSel.length} ÉQUIPEMENT(S) VENDU(S) : +${fmtN(back)} $`, life: 2.5 }; multiSel = []; save(); return; }
+  if ((e.ctrlKey || e.metaKey) && k.toLowerCase() === 'c' && S.selected && typeof S.selected === 'object' && S.selected.kind) { clip = S.selected.kind; S.banner = { txt: `COPIÉ : ${clip.toUpperCase()} (CTRL+V SUR UNE CASE VIDE)`, life: 2 }; }
+  if ((e.ctrlKey || e.metaKey) && k.toLowerCase() === 'v' && clip && hoverCell) { const [c, r] = hoverCell; if (c >= 0 && r >= 0 && c < CFG.cols && r < ROWS() && !isReserved(c, r) && !occupied(c, r)) { S.build = { c, r }; const B2 = BUILD.find(x => x.id === clip); if (B2) { const btn = document.createElement('button'); btn.dataset.build = clip; $('build-body').appendChild(btn); btn.click(); btn.remove(); } S.build = null; closeBuild(); } }
+  if (k === 'Escape') multiSel = [];
+}, { capture: true });
+function showKeys() {
+  const L = [['M', 'menu'], ['G', 'société (carte du monde)'], ['1 à 5', 'onglets de la société'], ['T', 'vue thermique'], ['1 à 8', 'choisir un serveur'], ['Espace / P', 'pause'], ['+ / −', 'vitesse'], ['Ctrl+Z', 'annuler (plusieurs fois)'], ['Ctrl+C / Ctrl+V', 'copier un équipement / le poser sous la souris'], ['Maj + glisser', 'sélectionner plusieurs équipements'], ['Flèches / Suppr', 'déplacer / vendre la sélection'], ['F', 'plein écran'], ['?', 'cette aide'], ['Échap', 'fermer']];
+  S.tip = 'RACCOURCIS — ' + L.map(([a, b]) => `${a} : ${b}`).join(' · ');
+}
+// 155. images par seconde / 128. économie de batterie
+let fpsN = 0, fpsT = performance.now(), fpsV = 0;
+function drawFPS() { fpsN++; const now = performance.now(); if (now - fpsT > 1000) { fpsV = Math.round(fpsN * 1000 / (now - fpsT)); fpsN = 0; fpsT = now; }
+  if (OPTS.fps) { ctx.fillStyle = 'rgba(0,0,0,.5)'; ctx.fillRect(4, 4, 64, 18); ctx.fillStyle = '#00FFAA'; ctx.font = `700 11px ${FONT}`; ctx.textAlign = 'left'; ctx.fillText(`${fpsV} img/s`, 8, 17); }
+  if (selBox) { ctx.strokeStyle = '#FFB020'; ctx.setLineDash([4, 3]); ctx.lineWidth = 2; const ca = Math.min(selBox.c0, selBox.c1), ra = Math.min(selBox.r0, selBox.r1); ctx.strokeRect(X(ca), Y(ra), (Math.abs(selBox.c1 - selBox.c0) + 1) * cell, (Math.abs(selBox.r1 - selBox.r0) + 1) * cell); ctx.setLineDash([]); }
+  for (const o of multiSel) { ctx.strokeStyle = '#FFB020'; ctx.lineWidth = 2; ctx.strokeRect(X(o.c) + 2, Y(o.r) + 2, cell - 4, cell - 4); } }
+// 142. clic droit sur une ville de la carte : +1 baie (ou sélection)
+$('world-map').addEventListener('contextmenu', e => { e.preventDefault(); const cv = $('world-map'), rc = cv.getBoundingClientRect(), mx = e.clientX - rc.left, my = e.clientY - rc.top; let best = null, bd = 24;
+  for (const c of CITIES) { if (c.secret && !c.secret()) continue; const [x, y] = mapXY(c.lon, c.lat, rc.width, rc.height), dd = Math.hypot(x - mx, y - my); if (dd < bd) { bd = dd; best = c; } }
+  if (!best) return; wSel = best.id; const d = worldDCs().find(o => o.city === best.id); if (d && buy(rackPrice2())) { d.racks++; S.banner = { txt: `+1 BAIE À ${best.name.toUpperCase()}`, life: 1.5 }; } renderWorld(); });
+// 158. tri des colonnes
+let dcSort = 'inc';
+$('world-body').addEventListener('click', e => { const th = e.target.closest('th[data-sort]'); if (th) { dcSort = th.dataset.sort; renderWorld(); } });
+// 159. exporter les statistiques
+function exportStats() {
+  const rows = [['Statistique', 'Valeur'], ['Jour', dayNumber()], ['Clients', Math.round(S.users)], ['Argent', Math.round(S.money)], ['Argent gagné', Math.round(S.stats.earned)], ['Factures', Math.round(S.stats.bills)], ['Requêtes traitées', S.processed], ['Requêtes perdues', S.lost], ['Datacenters', worldDCs().length], ['Baies', totalRacks()], ['Valeur', valuation()], [], ['Heure', 'Clients', 'Argent', 'Bénéfice cumulé'], ...(S.hist || []).map((h, i) => [i, ...h])];
+  const csv = rows.map(r => r.join(';')).join('\n'), a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['﻿' + csv], { type: 'text/csv' })); a.download = `cloud-empire-stats-jour${dayNumber()}.csv`; a.click();
+}
+$('menu-body').addEventListener('click', e => { if (e.target.closest('button[data-xstats]')) exportStats(); });
+
+$('ov-more').addEventListener('click', () => { const g = $('ov-goals'); g.hidden = !g.hidden; $('ov-more').textContent = g.hidden ? 'VOIR LE DÉTAIL' : 'MASQUER LE DÉTAIL'; });
+$('ov-btn').addEventListener('click', () => { $('ov-more').hidden = true; });
 
 // ===================== DÉMARRAGE =====================
 new ResizeObserver(resize).observe(document.getElementById('stage'));

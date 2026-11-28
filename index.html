@@ -11,7 +11,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon-192.png">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
-<link rel="stylesheet" href="style.css?v=60">
+<link rel="stylesheet" href="style.css?v=61">
 </head>
 <body>
   <header id="hud">
@@ -32,7 +32,8 @@
     </div>
   </div>
   <div id="nextbar"></div>
-  <main id="stage"><canvas id="game"></canvas><button id="undo" hidden></button><div id="hovertip" hidden></div><div id="tuto" hidden><span id="tuto-txt"></span><button id="tuto-skip">PASSER</button></div></main>
+  <main id="stage"><canvas id="game"></canvas><button id="undo" hidden></button><button id="fixall" hidden></button><div id="hovertip" hidden></div><div id="tuto" hidden><span id="tuto-txt"></span><button id="tuto-skip">PASSER</button></div></main>
+  <nav id="tabbar" hidden><button data-go="room">SALLE</button><button data-go="world">MONDE</button><button data-go="team">ÉQUIPE</button><button data-go="menu">MENU</button></nav>
   <footer id="info"><div id="info-text"></div><div id="info-actions"></div></footer>
 
   <div id="overlay" class="hidden">
@@ -46,6 +47,7 @@ avec des datacenters partout sur la planète.
 
 Le jeu se sauvegarde tout seul, et ton usine continue de tourner quand il est fermé.</p>
       <div id="ov-prog" hidden><div id="ov-prog-bar"></div></div>
+      <button id="ov-more" class="linkbtn" hidden>VOIR LE DÉTAIL</button>
       <ul id="ov-goals" hidden></ul>
       <input id="ov-name" maxlength="24" placeholder="Nom de ton entreprise" autocomplete="off" hidden>
       <button id="ov-btn">COMMENCER</button>
@@ -72,11 +74,12 @@ Le jeu se sauvegarde tout seul, et ton usine continue de tourner quand il est fe
     <div class="menu-panel">
       <div class="menu-head"><h2 id="menu-title">MENU</h2><button id="menu-close" aria-label="Fermer">✕</button></div>
       <div id="menu-tabs"><button data-tab="upg" class="on">AMÉLIO.</button><button data-tab="goals">OBJECTIFS</button><button data-tab="contracts">CONTRATS</button><button data-tab="ach">🏆</button><button data-tab="fin">$</button><button data-tab="stats">STATS</button><button data-tab="opt">⚙</button></div>
+      <div id="upg-tools" hidden><input id="upg-search" placeholder="Chercher une amélioration…" autocomplete="off"><button id="upg-afford" class="ghost">ACHETABLES</button></div>
       <div id="menu-body"></div>
     </div>
   </div>
 
-  <script src="game.js?v=60"></script>
+  <script src="game.js?v=61"></script>
   <script>
     if ('serviceWorker' in navigator) {
       // Quand une nouvelle version du jeu est installée, on recharge une fois pour l'utiliser en entier
