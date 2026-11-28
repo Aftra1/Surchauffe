@@ -13,12 +13,12 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=14">
+<link rel="stylesheet" href="style.css?v=16">
 </head>
 <body>
   <header id="hud">
-    <div class="stat"><span class="lbl">HEURE · <b id="hud-phase">PRÉPA</b></span><span id="hud-time">23:00</span></div>
-    <div class="stat"><span class="lbl">RÉPUTATION</span><span id="hud-rep">80 %</span></div>
+    <div class="stat"><span class="lbl">HEURE · <b id="hud-phase">JOUR 1</b></span><span id="hud-time">08:00</span></div>
+    <div class="stat"><span class="lbl">CLIENTS · <b id="hud-sat">100 %</b></span><span id="hud-rep">25</span></div>
     <div class="stat"><span class="lbl">ARGENT</span><span id="hud-money">0 $</span></div>
   </header>
   <div id="gauges">
@@ -27,9 +27,12 @@
       <div class="gauge"><span class="lbl">CHALEUR</span><div class="bar"><div id="g-heat"></div></div><span id="g-heat-txt">22 °C</span></div>
       <div class="gauge"><span class="lbl">ÉNERGIE</span><div class="bar"><div id="g-power"></div></div><span id="g-power-txt">0 W</span></div>
     </div>
-    <button id="btn-thermal" aria-label="Vue thermique"><img src="assets/sprites/thermique.svg" alt=""></button>
+    <div class="side-btns">
+      <button id="btn-menu" aria-label="Menu"><img src="assets/sprites/menu.svg" alt=""></button>
+      <button id="btn-thermal" aria-label="Vue thermique"><img src="assets/sprites/thermique.svg" alt=""></button>
+    </div>
   </div>
-  <main id="stage"><canvas id="game"></canvas><button id="btn-go" hidden>LANCER LA NUIT</button></main>
+  <main id="stage"><canvas id="game"></canvas></main>
   <footer id="info"><div id="info-text"></div><div id="info-actions"></div></footer>
 
   <div id="overlay" class="hidden">
@@ -37,18 +40,25 @@
       <h1 id="ov-title">SURCHAUFFE</h1>
       <div id="ov-stars" hidden></div>
       <ul id="ov-goals" hidden></ul>
-      <p id="ov-text">Tu es l'admin de nuit, de 23 h à 6 h.
-Achète des serveurs, règle le load balancer, installe des ventilateurs
-et surveille l'électricité : coupure vers 3 h…
+      <p id="ov-text">Tu montes ton petit hébergeur à partir de rien.
+Sers bien les requêtes : tes clients en parlent et d'autres arrivent.
+Achète du matériel, débloque des améliorations dans le menu,
+et garde tout au frais et alimenté.
 
-30 s de préparation, puis calme → montée → rush.
-Attention aux imprévus : pic viral, attaque DDoS
-(un pare-feu la bloque), poussière (un filtre la bloque), canicule…</p>
-      <button id="ov-btn">COMMENCER LA NUIT</button>
+Le jeu se sauvegarde tout seul, et ton usine continue de tourner quand il est fermé.</p>
+      <button id="ov-btn">COMMENCER</button>
     </div>
   </div>
 
-  <script src="game.js?v=14"></script>
+  <div id="menu" class="hidden">
+    <div class="menu-panel">
+      <div class="menu-head"><h2>MENU</h2><button id="menu-close" aria-label="Fermer">✕</button></div>
+      <div id="menu-tabs"><button data-tab="upg" class="on">AMÉLIORATIONS</button><button data-tab="stats">STATS</button><button data-tab="opt">OPTIONS</button></div>
+      <div id="menu-body"></div>
+    </div>
+  </div>
+
+  <script src="game.js?v=16"></script>
   <script>
     if ('serviceWorker' in navigator) {
       // Quand une nouvelle version du jeu est installée, on recharge une fois pour l'utiliser en entier

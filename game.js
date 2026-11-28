@@ -1,26 +1,20 @@
-// SURCHAUFFE — Étape 6 : événements (pic viral, DDoS + pare-feu, ventilateur bouché + filtre, canicule)
+// SURCHAUFFE — Mode infini : progression continue, sauvegarde automatique, améliorations, événements au hasard
 'use strict';
 
 // ---------- Réglages (faciles à équilibrer) ----------
 const CFG = {
   cols: 6, rows: 9,
-  nightSeconds: 180,          // durée réelle d'une nuit (23 h -> 6 h)
-  // Phases de la nuit (fractions de la nuit : 23 h = 0, 6 h = 1) et débit de requêtes au début/à la fin de chacune
-  phases: [
-    { name: 'CALME',  to: 2 / 7,   r0: 1,   r1: 2.5 },  // 23 h → 1 h
-    { name: 'MONTÉE', to: 5 / 7,   r0: 2.5, r1: 8 },    // 1 h → 4 h
-    { name: 'RUSH',   to: 6.5 / 7, r0: 8,   r1: 12 },   // 4 h → 5 h 30
-    { name: 'FIN',    to: 1,       r0: 12,  r1: 5 },    // 5 h 30 → 6 h
-  ],
-  pauseBefore: ['MONTÉE', 'RUSH'], // courte pause (temps arrêté) avant ces phases
-  prepTime: 30,               // s de préparation avant la nuit (temps arrêté)
-  pauseTime: 10,              // s de pause entre deux phases
+  dayLength: 360,             // secondes réelles pour 24 h de jeu (1 heure de jeu = 15 s)
+  // Utilisateurs : ils font le trafic, et ils viennent (ou partent) selon la qualité du service
+  users: { start: 25, perReq: 50,          // 50 utilisateurs = 1 requête/s en moyenne
+           gainFast: 0.02, gainSlow: 0.005, lossLost: 0.4, lossOffline: 0.5, min: 10 },
+  slotPrices: [0, 400, 2000, 8000],          // prix des emplacements de serveur (le 1er est offert)
+  priceGrowth: { fan: 1.5, ups: 1.6 },     // chaque achat du même type coûte plus cher
   travelSpeed: 4,             // cases / s le long des câbles
-  request: { process: 0.5, timeout: 8, gain: 1 },
-  server: { cores: 2, queue: 6, price: 100 },
-  lb: { buffer: 10, rate: 20 }, // file tampon + requêtes envoyées / s
-  startMoney: 250,
-  repStart: 80, repLoss: 2, repGainEvery: 20, repGain: 0.5,
+  request: { process: 0.5, timeout: 8, gain: 1 },  // valeurs de base, modifiées par les améliorations
+  server: { cores: 2, queue: 6 },
+  lb: { buffer: 10, rate: 20 },
+  startMoney: 60,
   heat: {
     ambient: 22,          // °C de la salle
     idle: 1,              // °C/s produits par un serveur allumé à vide
@@ -36,31 +30,55 @@ const CFG = {
   power: {
     base: 1000,            // W fournis par l'arrivée secteur au départ
     upgrade: 500, upgradePrice: 150, maxUpgrades: 3,  // augmenter l'abonnement
-    server: [200, 400],    // W d'un serveur : à vide / à pleine charge
+    server: [150, 300],    // W d'un serveur à 2 cœurs : à vide / à pleine charge
     lb: 100,               // W du load balancer
     fan: [0, 30, 60, 100], // W d'un ventilateur selon sa vitesse
     tripDelay: 2.5,        // s de surcharge avant que le disjoncteur saute
-    offlineRepLoss: 1.2,   // % de réputation perdus par seconde quand le site est hors ligne (plus de courant)
-    billPerKw: 10,         // $ par kW moyen consommé, facturés à chaque heure de jeu
+    billPerKw: 2,          // $ par kW moyen consommé, facturés à chaque heure de jeu (15 s)
     ups: { price: 150, capacity: 20000, recharge: 250 }, // onduleur : réserve en joules, recharge en W
-    outage: { at: 0.6, duration: 12, warn: 6 },          // coupure : vers 3 h du matin, 12 s, annoncée 6 s avant
   },
   sellRatio: 0.5,
-  // Événements de la nuit (at = fraction de la nuit, ±2 % au hasard). Tous annoncés 5 s avant, sauf le DDoS.
-  events: [
-    { at: 0.33, type: 'viral', dur: 20 },
-    { at: 0.45, type: 'fan' },
-    { at: 0.55, type: 'ddos', count: 14, dur: 9 },
-    { at: 0.72, type: 'heatwave', dur: 38 },
-    { at: 0.79, type: 'fan' },
-    { at: 0.86, type: 'ddos', count: 22, dur: 10 },
-  ],
+  // Événements au hasard : un toutes les 80 à 160 s, parmi ceux débloqués (selon le nombre d'utilisateurs)
+  events: {
+    first: 150, every: [80, 160],
+    pool: [
+      { type: 'viral', users: 0, dur: 20 },
+      { type: 'fan', users: 0 },
+      { type: 'outage', users: 60, dur: 12 },
+      { type: 'heatwave', users: 90, dur: 38 },
+      { type: 'ddos', users: 110, dur: 10 },
+    ],
+  },
   eventWarn: 5,
   viralMult: 2,
   heatwave: 8,                 // °C ajoutés à la salle pendant la canicule
   ddos: { speed: 1.6, leakLoss: 1, leakHeat: 4 }, // vitesse (cases/s) · requêtes légitimes perdues et chaleur par pique qui passe
   firewall: { price: 120, upgradePrice: 150, block: [0, 0.9, 1], power: 80, heat: 0.5 }, // niveau 0 = pas installé
 };
+// Arbre d'améliorations (menu) : chaque niveau coûte cost × growth^niveau
+const UPGRADES = [
+  { id: 'marketing', name: 'Marketing',          desc: 'Les nouveaux clients arrivent 15 % plus vite',      max: 10, cost: 60,   growth: 2.4 },
+  { id: 'premium',   name: 'Offre premium',      desc: '+0,2 $ par requête traitée',                        max: 10, cost: 100,  growth: 2.3 },
+  { id: 'speed',     name: 'Optimisation code',  desc: 'Les serveurs traitent 10 % plus vite',              max: 8,  cost: 150,  growth: 2.6 },
+  { id: 'queue',     name: 'Mémoire tampon',     desc: '+2 places dans la file de chaque serveur',          max: 3,  cost: 120,  growth: 3 },
+  { id: 'cores',     name: 'Processeurs',        desc: '+1 cœur par serveur (plus de chaleur et de watts)', max: 2,  cost: 1500, growth: 5 },
+  { id: 'lbcap',     name: 'Load balancer pro',  desc: '+5 places tampon et envoi plus rapide',             max: 2,  cost: 800,  growth: 4 },
+  { id: 'cooling',   name: 'Ventilos turbo',     desc: 'Les ventilateurs refroidissent 25 % de plus',       max: 3,  cost: 300,  growth: 3 },
+  { id: 'eco',       name: 'Basse consommation', desc: 'Les serveurs consomment 10 % de moins',             max: 3,  cost: 400,  growth: 3 },
+  { id: 'breaker',   name: 'Disjoncteur intelligent', desc: 'Se réarme tout seul 8 s après avoir sauté',    max: 1,  cost: 600,  growth: 1 },
+];
+const lvl = id => (S.upg && S.upg[id]) || 0;
+const upgCost = u => Math.round(u.cost * Math.pow(u.growth, lvl(u.id)));
+const coresN = () => CFG.server.cores + lvl('cores');
+const queueN = () => CFG.server.queue + 2 * lvl('queue');
+const processT = () => CFG.request.process * Math.pow(0.9, lvl('speed'));
+const lbBufferN = () => CFG.lb.buffer + 5 * lvl('lbcap');
+const lbRateN = () => CFG.lb.rate + 10 * lvl('lbcap');
+const gainPerReq = () => CFG.request.gain + 0.2 * lvl('premium');
+const coolMult = () => Math.pow(1.25, lvl('cooling'));
+const fanPrice = () => Math.round(CFG.fan.price * Math.pow(CFG.priceGrowth.fan, S.fans.length));
+const upsPrice = () => Math.round(CFG.power.ups.price * Math.pow(CFG.priceGrowth.ups, S.upses.length));
+
 const MODES = [
   { id: 'rr',    name: 'TOUR PAR TOUR' },
   { id: 'least', name: 'MOINS CHARGÉ' },
@@ -77,7 +95,7 @@ const firewall = { c: 2, r: 2, w: 2 }; // posé sur le câble Internet, juste au
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
 let cell = 40, offX = 0, offY = 0;
-let S;
+let S = null;
 
 // Câbles (coordonnées en cases)
 const PATH_IN = [[3, 1], [3, 3]];
@@ -103,39 +121,34 @@ function newServer() { return { queue: [], cores: [], incoming: 0, processed: 0,
 function newGame() {
   S = {
     t: 0, running: true, spawnAcc: 0, lbAcc: 0, rrIndex: 0, mode: 0,
-    rep: CFG.repStart, money: CFG.startMoney,
-    processed: 0, lost: 0, fastCount: 0,
+    rep: 100, money: CFG.startMoney, users: CFG.users.start, usersHist: [],
+    processed: 0, lost: 0,
     arrivedWindow: [], processedWindow: [],
-    inbound: [],            // Internet -> LB
-    lbBuffer: [],           // en attente dans le load balancer
-    outbound: [],           // LB -> serveur
+    inbound: [], lbBuffer: [], outbound: [],
     servers: [newServer(), null, null, null],
-    selected: null,         // 'lb' | numéro de case | {fan} | null
-    T: new Array(CFG.cols * CFG.rows).fill(CFG.heat.ambient), // température de chaque case
-    fans: [],               // {kind:'fan', c, r, speed, angle}
-    upses: [],              // {kind:'ups', c, r, charge}
-    power: { cap: CFG.power.base, upgrades: 0, demand: 0, overload: 0, tripped: false, onUps: false,
-             outage: 0, outageDone: false, warned: false, energy: 0, hourAcc: 0 },
-    banner: null,           // {txt, life} message en haut de la salle
-    wait: { kind: 'prep', left: CFG.prepTime, label: 'PRÉPARATION' }, // temps arrêté : préparation ou pause
-    phase: 0, pausesDone: [],
-    stats: { crashes: 0, trips: 0, maxTemp: CFG.heat.ambient, earned: 0, bills: 0, ddosBlocked: 0, ddosTotal: 0 },
-    events: CFG.events.map(e => ({ ...e, t: (e.at + (Math.random() - 0.5) * 0.04) * CFG.nightSeconds, warned: false, done: false })),
-    viral: 0, heatwave: 0,  // secondes restantes
-    bad: [], ddos: null,    // requêtes malveillantes sur le câble · vague en cours {n, rate, acc}
-    firewall: 0, fwFlash: 0, // niveau du pare-feu · éclat quand il bloque
+    selected: null,
+    T: new Array(CFG.cols * CFG.rows).fill(CFG.heat.ambient),
+    fans: [], upses: [],
+    power: { cap: CFG.power.base, upgrades: 0, demand: 0, overload: 0, tripped: false, onUps: false, outage: 0, energy: 0, hourAcc: 0 },
+    banner: null,
+    upg: {},
+    stats: { crashes: 0, trips: 0, maxTemp: CFG.heat.ambient, earned: 0, bills: 0, ddosBlocked: 0, ddosTotal: 0, maxUsers: CFG.users.start },
+    nextEvent: CFG.events.first, pending: null,   // prochain événement (temps) · événement annoncé {type, at}
+    viral: 0, heatwave: 0,
+    bad: [], ddos: null,
+    firewall: 0, fwFlash: 0,
     particles: [],
-    build: null,            // case libre visée pour un achat {c, r}
+    build: null,
   };
 }
 
 // ---------- Simulation ----------
-function phaseIndex(t = S.t) { const k = t / CFG.nightSeconds; const i = CFG.phases.findIndex(p => k < p.to); return i < 0 ? CFG.phases.length - 1 : i; }
-function currentRate() {
-  const i = phaseIndex(), p = CFG.phases[i], from = i ? CFG.phases[i - 1].to : 0;
-  const k = Math.min(1, Math.max(0, (S.t / CFG.nightSeconds - from) / (p.to - from)));
-  return p.r0 + (p.r1 - p.r0) * k;
-}
+// Heure de la journée (0–24) et jour en cours
+const hourOfDay = () => (8 + S.t / CFG.dayLength * 24) % 24;    // on commence à 8 h du matin
+const dayNumber = () => 1 + Math.floor((8 + S.t / CFG.dayLength * 24) / 24);
+// Le trafic suit la journée : creux vers 5 h, pic vers 21 h
+const dayMult = () => 0.6 + 0.6 * (0.5 + 0.5 * Math.cos(2 * Math.PI * (hourOfDay() - 21) / 24));
+function currentRate() { return S.users / CFG.users.perReq * dayMult(); }
 const effectiveRate = () => currentRate() * (S.viral > 0 ? CFG.viralMult : 1);
 
 // ---------- Événements ----------
@@ -144,11 +157,17 @@ const EVENT_TXT = {
   fan: 'DE LA POUSSIÈRE ARRIVE (les filtres protègent)',
   heatwave: 'CANICULE : LA SALLE PREND +8 °C',
   ddos: 'ATTAQUE DDoS — UN PARE-FEU LA BLOQUE',
+  outage: 'COUPURE DE COURANT (un onduleur tient le coup)',
 };
 function startEvent(e) {
   if (e.type === 'viral') { S.viral = e.dur; S.banner = { txt: 'PIC VIRAL ! TRAFIC ×2', life: 3, bad: true }; }
   if (e.type === 'heatwave') { S.heatwave = e.dur; S.banner = { txt: 'CANICULE ! +8 °C DANS LA SALLE', life: 3, bad: true }; }
-  if (e.type === 'ddos') { S.ddos = { n: e.count, rate: e.count / e.dur, acc: 0 }; S.stats.ddosTotal += e.count; S.banner = { txt: S.firewall ? 'ATTAQUE DDoS — LE PARE-FEU FILTRE' : 'ATTAQUE DDoS ! PAS DE PARE-FEU…', life: 3, bad: true }; }
+  if (e.type === 'outage') { S.power.outage = e.dur; S.banner = { txt: 'COUPURE DE COURANT', life: e.dur, bad: true }; }
+  if (e.type === 'ddos') {
+    const count = Math.round(6 + S.users / 12);
+    S.ddos = { n: count, rate: count / e.dur, acc: 0 }; S.stats.ddosTotal += count;
+    S.banner = { txt: S.firewall ? 'ATTAQUE DDoS — LE PARE-FEU FILTRE' : 'ATTAQUE DDoS ! PAS DE PARE-FEU…', life: 3, bad: true };
+  }
   if (e.type === 'fan') {
     if (!S.fans.length) return;
     const ok = S.fans.filter(f => !f.blocked && !f.filter);
@@ -159,10 +178,17 @@ function startEvent(e) {
   }
 }
 function stepEvents(dt) {
-  for (const e of S.events) {
-    if (e.done) continue;
-    if (!e.warned && S.t >= e.t - CFG.eventWarn) { e.warned = true; S.banner = { txt: `DANS ${CFG.eventWarn} s : ${EVENT_TXT[e.type]}`, life: CFG.eventWarn, bad: true }; }
-    if (S.t >= e.t) { e.done = true; startEvent(e); }
+  const E = CFG.events;
+  // tirage du prochain événement parmi ceux débloqués, annoncé 5 s avant
+  if (!S.pending && S.t >= S.nextEvent - CFG.eventWarn) {
+    const pool = E.pool.filter(e => S.users >= e.users && (e.type !== 'fan' || S.fans.length));
+    const e = pool[Math.floor(Math.random() * pool.length)];
+    S.pending = { ...e, at: S.nextEvent };
+    S.banner = { txt: `DANS ${CFG.eventWarn} s : ${EVENT_TXT[e.type]}`, life: CFG.eventWarn, bad: true };
+  }
+  if (S.pending && S.t >= S.pending.at) {
+    startEvent(S.pending); S.pending = null;
+    S.nextEvent = S.t + E.every[0] + Math.random() * (E.every[1] - E.every[0]);
   }
   if (S.viral > 0) S.viral -= dt;
   if (S.heatwave > 0 && (S.heatwave -= dt) <= 0) S.banner = { txt: 'FIN DE LA CANICULE', life: 2 };
@@ -177,8 +203,7 @@ function stepEvents(dt) {
   if (S.fwFlash > 0) S.fwFlash -= dt;
   for (const b of S.bad) {
     b.d += D.speed * dt;
-    // passage dans le pare-feu (au milieu de sa case)
-    if (!b.checked && b.d >= 1.5) {
+    if (!b.checked && b.d >= 1.5) {            // passage dans le pare-feu
       b.checked = true;
       if (S.firewall && Math.random() < CFG.firewall.block[S.firewall]) {
         b.dead = true; S.stats.ddosBlocked++; S.fwFlash = 0.25; burst(...badPos(b), C.red);
@@ -194,10 +219,9 @@ function stepEvents(dt) {
 const badPos = b => { const [x, y] = pointAt(PATH_IN, b.d); return [x + Math.sin(b.wob + b.d * 3) * 0.28, y]; };
 function burst(x, y, color) { for (let i = 0; i < 10; i++) { const a = Math.random() * Math.PI * 2, v = 1 + Math.random() * 2; S.particles.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: 0.5, color }); } }
 
-function startPlay() { S.wait = null; S.banner = { txt: `PHASE ${CFG.phases[S.phase].name}`, life: 2 }; }
 
 const serverRuns = sv => sv && !sv.off && sv.crashed <= 0 && !S.power.tripped;
-function freeRoom(sv) { return !serverRuns(sv) ? 0 : CFG.server.queue - sv.queue.length - sv.incoming; }
+function freeRoom(sv) { return !serverRuns(sv) ? 0 : queueN() - sv.queue.length - sv.incoming; }
 
 // ---------- Chaleur ----------
 const idx = (c, r) => r * CFG.cols + c;
@@ -225,7 +249,11 @@ const fanAt = (c, r) => S.fans.find(f => f.c === c && f.r === r);
 const upsAt = (c, r) => S.upses.find(u => u.c === c && u.r === r);
 
 // ---------- Énergie ----------
-function serverWatts(sv) { if (!sv || sv.off || sv.crashed > 0) return 0; const P = CFG.power.server; return P[0] + (P[1] - P[0]) * sv.cores.length / CFG.server.cores; }
+function serverWatts(sv) {
+  if (!sv || sv.off || sv.crashed > 0) return 0;
+  const P = CFG.power.server, size = coresN() / CFG.server.cores;   // plus de cœurs = plus de watts
+  return (P[0] + (P[1] - P[0]) * sv.cores.length / coresN()) * size * Math.pow(0.9, lvl('eco'));
+}
 function computeDemand() {
   let w = CFG.power.lb;
   S.servers.forEach(sv => { w += serverWatts(sv); });
@@ -236,9 +264,10 @@ function computeDemand() {
 const supplyNow = () => S.power.outage > 0 ? 0 : S.power.cap;
 const upsCharge = () => S.upses.reduce((a, u) => a + u.charge, 0);
 
-function trip(reason) {
+function trip(reason, auto = false) {
   const P = S.power;
-  P.tripped = true; P.overload = 0; S.stats.trips++;
+  P.tripped = true; P.overload = 0; P.autoClear = auto; P.trippedFor = 0;
+  if (!auto) S.stats.trips++;
   // le site tombe : tout ce qui était en route est perdu (compté, mais la pénalité passe par le temps hors ligne)
   let dropped = S.inbound.length + S.lbBuffer.length + S.outbound.length;
   S.servers.forEach(sv => { if (!sv) return; dropped += sv.cores.length + sv.queue.length; sv.cores = []; sv.queue = []; sv.incoming = 0; });
@@ -256,13 +285,13 @@ function rearm() {
 }
 
 function stepPower(dt) {
-  const P = S.power, O = CFG.power.outage, night = CFG.nightSeconds;
-  // coupure de courant programmée
-  if (!P.outageDone) {
-    if (!P.warned && S.t >= O.at * night - O.warn) { P.warned = true; S.banner = { txt: `COUPURE DE COURANT DANS ${O.warn} s !`, life: O.warn, bad: true }; }
-    if (S.t >= O.at * night) { P.outage = O.duration; P.outageDone = true; S.banner = { txt: 'COUPURE DE COURANT', life: O.duration, bad: true }; }
+  const P = S.power;
+  if (P.outage > 0) {
+    P.outage -= dt;
+    if (P.outage <= 0) { S.banner = { txt: 'LE COURANT EST REVENU', life: 2 }; if (P.tripped && P.autoClear) { P.tripped = false; P.autoClear = false; } }
   }
-  if (P.outage > 0) { P.outage -= dt; if (P.outage <= 0) S.banner = { txt: 'LE COURANT EST REVENU', life: 2 }; }
+  // disjoncteur intelligent : réarmement automatique
+  if (P.tripped && !P.autoClear && lvl('breaker') && supplyNow() > 0 && (P.trippedFor = (P.trippedFor || 0) + dt) >= 8) rearm();
 
   P.demand = computeDemand();
   P.onUps = false;
@@ -276,7 +305,8 @@ function stepPower(dt) {
     } else {
       for (const u of S.upses) u.charge = 0;
       P.overload += dt;
-      if (supply === 0 || P.overload >= CFG.power.tripDelay) trip(supply === 0 ? 'PLUS DE COURANT — DISJONCTÉ' : 'SURCHARGE — DISJONCTÉ');
+      if (supply === 0) trip('COUPURE : SITE HORS LIGNE', true);
+      else if (P.overload >= CFG.power.tripDelay) trip('SURCHARGE — DISJONCTÉ');
     }
   } else {
     P.overload = 0;
@@ -286,7 +316,7 @@ function stepPower(dt) {
   }
   // facture d'électricité à chaque heure de jeu
   P.energy += P.demand * dt; P.hourAcc += dt;
-  const hour = night / 7;
+  const hour = CFG.dayLength / 24;
   if (P.hourAcc >= hour) {
     const cost = Math.round(P.energy / P.hourAcc / 1000 * CFG.power.billPerKw);
     S.money -= cost; S.stats.bills += cost; P.energy = 0; P.hourAcc -= hour;
@@ -299,14 +329,14 @@ function stepHeat(dt) {
   // sources
   S.servers.forEach((sv, i) => {
     if (!serverRuns(sv)) return;
-    const load = sv.cores.length / CFG.server.cores;
-    T[idx(SLOT_COLS[i], SLOT_ROW)] += (H.idle + (H.full - H.idle) * load) * dt;
+    const load = sv.cores.length / coresN(), size = coresN() / CFG.server.cores;
+    T[idx(SLOT_COLS[i], SLOT_ROW)] += (H.idle + (H.full - H.idle) * load) * size * dt;
   });
   if (!S.power.tripped) { T[idx(lb.c, lb.r)] += H.lb * dt; T[idx(lb.c + 1, lb.r)] += H.lb * dt; }
   if (!S.power.tripped && S.firewall) { T[idx(firewall.c, firewall.r)] += CFG.firewall.heat * dt; T[idx(firewall.c + 1, firewall.r)] += CFG.firewall.heat * dt; }
   // ventilateurs : zone 3×3
   for (const f of S.fans) {
-    const cool = S.power.tripped || f.blocked ? 0 : CFG.fan.cool[f.speed] * dt;
+    const cool = S.power.tripped || f.blocked ? 0 : CFG.fan.cool[f.speed] * coolMult() * dt;
     if (!cool) continue;
     for (let dc = -1; dc <= 1; dc++) for (let dr = -1; dr <= 1; dr++) {
       const c = f.c + dc, r = f.r + dr;
@@ -346,29 +376,10 @@ function pickServer() {
 function step(dt) {
   if (!S.running) return;
   if (S.banner && (S.banner.life -= dt) <= 0) S.banner = null;
-  if (S.wait) {                                // temps arrêté : on peut construire tranquillement
-    S.wait.left -= dt;
-    for (const f of S.fans) f.angle += f.speed * 2 * dt;
-    S.power.demand = computeDemand();
-    if (S.wait.left <= 0) startPlay();
-    return;
-  }
   S.t += dt;
-  // changement de phase (+ pause éventuelle)
-  const ph = phaseIndex();
-  if (ph !== S.phase) {
-    S.phase = ph;
-    const name = CFG.phases[ph].name;
-    if (CFG.pauseBefore.includes(name) && !S.pausesDone.includes(name)) {
-      S.pausesDone.push(name);
-      S.wait = { kind: 'pause', left: CFG.pauseTime, label: `PAUSE — PROCHAINE PHASE : ${name}` };
-      return;
-    }
-    S.banner = { txt: `PHASE ${name}`, life: 2 };
-  }
 
   // 1. Arrivée Internet (rien n'arrive si le site est hors ligne)
-  if (S.power.tripped) { S.spawnAcc = 0; S.rep -= CFG.power.offlineRepLoss * dt; }
+  if (S.power.tripped) { S.spawnAcc = 0; S.users = Math.max(CFG.users.min, S.users - CFG.users.lossOffline * dt); S.rep += (0 - S.rep) * 0.05 * dt; }
   else S.spawnAcc += effectiveRate() * dt;
   while (S.spawnAcc >= 1) {
     S.spawnAcc -= 1;
@@ -379,14 +390,14 @@ function step(dt) {
   // 2. Câble Internet -> LB
   for (const q of S.inbound) { q.d += CFG.travelSpeed * dt; q.age += dt; }
   for (const q of S.inbound.filter(q => q.d >= LEN_IN)) {
-    if (S.lbBuffer.length < CFG.lb.buffer) S.lbBuffer.push(q); else loseRequest(lb.c + 1, lb.r);
+    if (S.lbBuffer.length < lbBufferN()) S.lbBuffer.push(q); else loseRequest(lb.c + 1, lb.r);
   }
   S.inbound = S.inbound.filter(q => q.d < LEN_IN);
 
   // 3. Load balancer : vieillissement, expiration, envoi
   for (const q of S.lbBuffer) q.age += dt;
   S.lbBuffer = S.lbBuffer.filter(q => (q.age < CFG.request.timeout) || (loseRequest(lb.c + 1, lb.r), false));
-  S.lbAcc = Math.min(S.lbAcc + CFG.lb.rate * dt, 2);
+  S.lbAcc = Math.min(S.lbAcc + lbRateN() * dt, 2);
   while (S.lbAcc >= 1 && S.lbBuffer.length) {
     const i = pickServer();
     if (i < 0) break;
@@ -433,17 +444,19 @@ function step(dt) {
     const speed = speedFactor(t);
     for (const q of sv.queue) q.age += dt;
     sv.queue = sv.queue.filter(q => (q.age < CFG.request.timeout) || (loseRequest(x, SLOT_ROW), false));
-    while (sv.cores.length < CFG.server.cores && sv.queue.length) {
-      const q = sv.queue.shift(); q.left = CFG.request.process; sv.cores.push(q);
+    while (sv.cores.length < coresN() && sv.queue.length) {
+      const q = sv.queue.shift(); q.left = processT(); sv.cores.push(q);
     }
     for (const q of sv.cores) { q.left -= dt * speed; q.age += dt; }
     for (const q of sv.cores.filter(q => q.left <= 0)) {
-      const fast = q.age <= CFG.request.timeout / 2;
-      S.money += CFG.request.gain * (fast ? 1.5 : 1); S.stats.earned += CFG.request.gain * (fast ? 1.5 : 1);
+      const fast = q.age <= CFG.request.timeout / 2, g = gainPerReq() * (fast ? 1.5 : 1);
+      S.money += g; S.stats.earned += g;
       S.processed++; sv.processed++;
       S.processedWindow.push(S.t);
-      if (fast && ++S.fastCount % CFG.repGainEvery === 0) S.rep = Math.min(100, S.rep + CFG.repGain);
-      if (Math.random() < 0.35) popups.push({ x, y: SLOT_ROW - 0.1, txt: fast ? '+1,5 $' : '+1 $', life: 0.7 });
+      const U = CFG.users, mk = Math.pow(1.15, lvl('marketing'));
+      S.users += (fast ? U.gainFast : U.gainSlow) * mk;
+      S.rep += ((fast ? 100 : 60) - S.rep) * 0.02;
+      if (Math.random() < 0.3) popups.push({ x, y: SLOT_ROW - 0.1, txt: `+${g.toFixed(g % 1 ? 2 : 0).replace('.', ',')} $`, life: 0.7 });
     }
     sv.cores = sv.cores.filter(q => q.left > 0);
   });
@@ -454,15 +467,15 @@ function step(dt) {
   S.arrivedWindow = S.arrivedWindow.filter(t => t > cut);
   S.processedWindow = S.processedWindow.filter(t => t > cut);
 
-  if (S.rep <= 0) { S.rep = 0; endGame(false); }
-  else if (S.t >= CFG.nightSeconds) endGame(true);
+  if (S.users > S.stats.maxUsers) S.stats.maxUsers = S.users;
 }
 
 function loseRequest(x, y) {
   S.lost++;
-  S.rep = Math.max(0, S.rep - CFG.repLoss);
-  popups.push({ x, y: y - 0.1, txt: '-2 %', life: 0.9, bad: true });
-  flash = 0.25;
+  S.users = Math.max(CFG.users.min, S.users - CFG.users.lossLost);
+  S.rep += (0 - S.rep) * 0.02;
+  popups.push({ x, y: y - 0.1, txt: '-1 client', life: 0.9, bad: true });
+  flash = 0.2;
 }
 
 // ---------- Rendu ----------
@@ -615,9 +628,10 @@ function draw(dt) {
   sprite('loadbalancer', lb.c, lb.r, 2, 1);
   if (S.selected === 'lb') selectRing(lb.c, lb.r, 2, 1);
   label(MODES[S.mode].id === 'rr' ? 'TOUR' : 'MIN', X(lb.c) + k(23), Y(lb.r) + k(19.5), C.violet, k(9));
-  for (let i = 0; i < CFG.lb.buffer; i++) {
+  const nb = lbBufferN(), cw = 108 / nb;
+  for (let i = 0; i < nb; i++) {
     const col = queueColor(S.lbBuffer[i]);
-    rr(X(lb.c) + k(11 + i * 10.8), Y(lb.r) + k(47), k(8), k(7), k(1.5), col || '#111A33', !!col);
+    rr(X(lb.c) + k(11 + i * cw), Y(lb.r) + k(47), k(cw - 2.5), k(7), k(1.5), col || '#111A33', !!col);
   }
 
   // Pare-feu (ou son emplacement vide)
@@ -661,9 +675,9 @@ function draw(dt) {
     const sv = S.servers[i];
     if (!sv) {
       sprite('emplacement', c, SLOT_ROW);
-      const ok = S.money >= CFG.server.price;
+      const price = CFG.slotPrices[i], ok = S.money >= price;
       label('+', X(c) + k(32), Y(SLOT_ROW) + k(27), ok ? C.green : C.edge, k(22));
-      label(`${CFG.server.price} $`, X(c) + k(32), Y(SLOT_ROW) + k(46), ok ? C.green : C.edge, k(9));
+      label(`${price} $`, X(c) + k(32), Y(SLOT_ROW) + k(46), ok ? C.green : C.edge, k(9));
       return;
     }
     const t = tempAt(c, SLOT_ROW);
@@ -675,13 +689,15 @@ function draw(dt) {
     }
     sprite('serveur', c, SLOT_ROW);
     if (S.selected === i) selectRing(c, SLOT_ROW, 1, 1);
-    for (let j = 0; j < CFG.server.cores; j++) {
+    const nc = coresN(), cs = 24 / nc;
+    for (let j = 0; j < nc; j++) {
       const on = j < sv.cores.length;
-      rr(X(c) + k(12 + j * 12), Y(SLOT_ROW) + k(13), k(8), k(6), k(1.5), on ? C.green : '#16213F', on);
+      rr(X(c) + k(11 + j * cs), Y(SLOT_ROW) + k(13), k(cs - 3), k(6), k(1.5), on ? C.green : '#16213F', on);
     }
-    for (let j = 0; j < CFG.server.queue; j++) {
+    const nq = queueN(), qc = nq / 2, qw = 44 / qc;
+    for (let j = 0; j < nq; j++) {
       const col = queueColor(sv.queue[j]);
-      rr(X(c) + k(11.5 + (j % 3) * 14.5), Y(SLOT_ROW) + k(30.5 + (j / 3 | 0) * 11), k(12), k(8), k(2), col || '#111A33', !!col);
+      rr(X(c) + k(10.5 + (j % qc) * qw), Y(SLOT_ROW) + k(30.5 + (j / qc | 0) * 11), k(qw - 2.5), k(8), k(2), col || '#111A33', !!col);
     }
     if ((sv.off || S.power.tripped) && sv.crashed <= 0) {
       ctx.fillStyle = 'rgba(5,7,15,0.72)'; ctx.beginPath(); ctx.roundRect(X(c) + k(5), Y(SLOT_ROW) + k(4), k(54), k(54), k(6)); ctx.fill();
@@ -704,7 +720,7 @@ function draw(dt) {
   // Étiquettes des serveurs (au-dessus de tout, lisibles même sur un ventilateur)
   S.servers.forEach((sv, i) => {
     if (!sv) return;
-    const c = SLOT_COLS[i], t = tempAt(c, SLOT_ROW), load = sv.cores.length / CFG.server.cores;
+    const c = SLOT_COLS[i], t = tempAt(c, SLOT_ROW), load = sv.cores.length / coresN();
     rr(X(c) + k(4), Y(SLOT_ROW) + k(62), k(56), k(22), k(5), 'rgba(8,13,28,0.92)');
     rr(X(c) + k(9), Y(SLOT_ROW) + k(65), k(46), k(3), k(1.5), '#1B2648');
     if (load > 0) rr(X(c) + k(9), Y(SLOT_ROW) + k(65), k(46) * load, k(3), k(1.5), load >= 1 ? C.amber : C.green, true);
@@ -732,24 +748,13 @@ function draw(dt) {
     ctx.fillStyle = g; ctx.fillRect(0, 0, r.width, r.height);
   }
 
-  // Temps arrêté : carte au centre de la salle
-  if (S.wait) {
-    ctx.fillStyle = 'rgba(5,7,15,0.35)'; ctx.fillRect(0, 0, r.width, r.height);
-    const bw = Math.min(r.width - 24, k(330)), bh = k(64), bx = (r.width - bw) / 2, by = Y(1) + k(30);
-    ctx.fillStyle = 'rgba(13,19,38,0.94)'; ctx.strokeStyle = C.cyan; ctx.lineWidth = 1.5;
-    ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, k(10)); ctx.fill(); ctx.stroke();
-    label(S.wait.label, r.width / 2, by + k(22), C.cyan, k(11));
-    label(S.wait.kind === 'prep' ? 'Le temps est arrêté : installe ton matériel.' : 'Le temps est arrêté : réorganise ta salle.', r.width / 2, by + k(44), '#9FB6DA', k(8.5), 1, false);
-    $('btn-go').style.top = `${Math.round(by + bh + k(12))}px`;
-  }
-
   // Salle plongée dans le noir quand il n'y a plus de courant
   if (S.power.tripped || (S.power.outage > 0 && !S.power.onUps)) {
     ctx.fillStyle = 'rgba(2,3,8,0.45)'; ctx.fillRect(0, 0, r.width, r.height);
   }
   // Bandeau d'alerte en haut de la salle
-  const msg = S.power.tripped && !S.banner ? { txt: 'DISJONCTÉ — TOUCHEZ LE TABLEAU ÉLECTRIQUE', bad: true } : S.banner;
-  if (msg && !S.wait) {
+  const msg = S.power.tripped && !S.power.autoClear && !S.banner ? { txt: 'DISJONCTÉ — TOUCHEZ LE TABLEAU ÉLECTRIQUE', bad: true } : S.banner;
+  if (msg) {
     const bw = Math.min(r.width - 16, k(340)), bx = (r.width - bw) / 2, by = Y(4) + k(44);
     ctx.fillStyle = msg.bad ? 'rgba(60,8,16,0.92)' : 'rgba(6,40,30,0.92)';
     ctx.strokeStyle = msg.bad ? C.red : C.green; ctx.lineWidth = 1.5;
@@ -774,6 +779,7 @@ function label(t, x, y, color, size, alpha = 1, bold = true) { ctx.globalAlpha =
 const $ = id => document.getElementById(id);
 const DEFAULT_INFO = 'Touchez un module : état + actions.\nTouchez une case vide du sol\npour y installer un équipement.';
 const fmtW = w => `${Math.round(w)} W`;
+const fmtN = n => n >= 1e6 ? (n / 1e6).toFixed(2) + ' M' : n >= 1e4 ? (n / 1e3).toFixed(1) + ' k' : Math.floor(n).toString();
 
 // Panneau d'info : texte + boutons d'action selon ce qui est sélectionné
 let actionMap = {}, actionsKey = '';
@@ -807,21 +813,21 @@ function infoFor(sel) {
   if (S.build) {
     const { c, r } = S.build;
     return [`CASE LIBRE\nVentilo : refroidit 3×3\nOnduleur : courant de secours`, [
-      { label: 'VENTILO', sub: `${CFG.fan.price} $`, disabled: S.money < CFG.fan.price, run: () => {
-        if (!buy(CFG.fan.price)) return;
+      { label: 'VENTILO', sub: `${fanPrice()} $`, disabled: S.money < fanPrice(), run: () => {
+        const p = fanPrice(); if (!buy(p)) return;
         const nf = { kind: 'fan', c, r, speed: 2, angle: 0 }; S.fans.push(nf); S.selected = nf; S.build = null;
-        popups.push({ x: c + 0.5, y: r - 0.1, txt: `-${CFG.fan.price} $`, life: 1, bad: true }); } },
-      { label: 'ONDULEUR', sub: `${CFG.power.ups.price} $`, disabled: S.money < CFG.power.ups.price, run: () => {
-        if (!buy(CFG.power.ups.price)) return;
+        nf.paid = p; popups.push({ x: c + 0.5, y: r - 0.1, txt: `-${p} $`, life: 1, bad: true }); } },
+      { label: 'ONDULEUR', sub: `${upsPrice()} $`, disabled: S.money < upsPrice(), run: () => {
+        const p = upsPrice(); if (!buy(p)) return;
         const nu = { kind: 'ups', c, r, charge: CFG.power.ups.capacity }; S.upses.push(nu); S.selected = nu; S.build = null;
-        popups.push({ x: c + 0.5, y: r - 0.1, txt: `-${CFG.power.ups.price} $`, life: 1, bad: true }); } },
+        nu.paid = p; popups.push({ x: c + 0.5, y: r - 0.1, txt: `-${p} $`, life: 1, bad: true }); } },
     ]];
   }
   if (sel === 'panel') {
     const supply = supplyNow();
-    const state = P.tripped ? 'DISJONCTÉ' : P.outage > 0 ? 'COUPURE' : P.overload > 0 ? 'SURCHARGE !' : 'OK';
+    const state = P.tripped && P.autoClear ? 'COUPURE' : P.tripped ? 'DISJONCTÉ' : P.outage > 0 ? 'COUPURE' : P.overload > 0 ? 'SURCHARGE !' : 'OK';
     const acts = [];
-    if (P.tripped) acts.push({ label: 'RÉARMER', tone: 'danger', run: rearm });
+    if (P.tripped && !P.autoClear) acts.push({ label: 'RÉARMER', tone: 'danger', run: rearm });
     if (P.upgrades < CFG.power.maxUpgrades) acts.push({ label: `+${CFG.power.upgrade} W`, sub: `${CFG.power.upgradePrice} $`,
       disabled: S.money < CFG.power.upgradePrice, run: () => { if (buy(CFG.power.upgradePrice)) { P.upgrades++; P.cap += CFG.power.upgrade; } } });
     return [`TABLEAU — ${state}\n${fmtW(P.demand)} / ${fmtW(supply)}\nAbonnement ${P.upgrades}/${CFG.power.maxUpgrades}`, acts];
@@ -833,12 +839,12 @@ function infoFor(sel) {
     return [`PARE-FEU niv. ${lv} — bloque ${Math.round(F.block[lv] * 100)} %\nAttaques bloquées : ${S.stats.ddosBlocked}\nConso ${fmtW(F.power)}`,
       lv < 2 ? [{ label: 'NIVEAU 2', sub: `${F.upgradePrice} $`, disabled: S.money < F.upgradePrice, run: () => { if (buy(F.upgradePrice)) S.firewall = 2; } }] : []];
   }
-  if (sel === 'lb') return [`LOAD BALANCER\nMode : ${MODES[S.mode].name}\nFile ${S.lbBuffer.length}/${CFG.lb.buffer} · ${fmtW(CFG.power.lb)}`,
+  if (sel === 'lb') return [`LOAD BALANCER\nMode : ${MODES[S.mode].name}\nFile ${S.lbBuffer.length}/${lbBufferN()} · ${fmtW(CFG.power.lb)}`,
     [{ label: 'MODE', sub: MODES[(S.mode + 1) % MODES.length].id === 'rr' ? 'tour/tour' : 'moins chargé', run: () => { S.mode = (S.mode + 1) % MODES.length; } }]];
   if (typeof sel === 'number' && S.servers[sel]) {
     const sv = S.servers[sel], t = tempAt(SLOT_COLS[sel], SLOT_ROW), f = speedFactor(t);
     const state = sv.off ? 'ÉTEINT' : P.tripped ? 'HORS TENSION' : sv.crashed > 0 ? `ARRÊT D'URGENCE (${Math.ceil(sv.crashed)} s)` : f < 1 ? `RALENTI ×${f}` : 'OK';
-    return [`SERVEUR ${sel + 1} — ${Math.round(t)} °C\n${state}\nFile ${sv.queue.length}/${CFG.server.queue} · ${fmtW(serverWatts(sv))}`,
+    return [`SERVEUR ${sel + 1} — ${Math.round(t)} °C\n${state}\nFile ${sv.queue.length}/${queueN()} · ${fmtW(serverWatts(sv))}`,
       [{ label: sv.off ? 'ALLUMER' : 'ÉTEINDRE', tone: sv.off ? '' : 'ghost', run: () => {
         if (!sv.off) { [...sv.cores, ...sv.queue].forEach(() => loseRequest(SLOT_COLS[sel] + 0.5, SLOT_ROW)); sv.cores = []; sv.queue = []; }
         sv.off = !sv.off; } }]];
@@ -847,25 +853,23 @@ function infoFor(sel) {
     [{ label: 'NETTOYER', tone: 'danger', run: () => cleanFan(sel) }]];
   if (sel && sel.kind === 'fan') return [`VENTILATEUR — vitesse ${sel.speed}/3\n${sel.filter ? 'Filtre : protégé de la poussière' : 'Sans filtre : peut se boucher'}\nConso ${fmtW(CFG.power.fan[sel.speed])} · touche = vitesse`,
     [sel.filter ? null : { label: 'FILTRE', sub: `${CFG.fan.filterPrice} $`, disabled: S.money < CFG.fan.filterPrice, run: () => { if (buy(CFG.fan.filterPrice)) { sel.filter = true; popups.push({ x: sel.c + 0.5, y: sel.r - 0.1, txt: `-${CFG.fan.filterPrice} $`, life: 1, bad: true }); } } },
-     { label: 'VENDRE', sub: `+${Math.round(CFG.fan.price * CFG.sellRatio)} $`, tone: 'ghost', run: () => sell(S.fans, sel, CFG.fan.price) }].filter(Boolean)];
+     { label: 'VENDRE', sub: `+${Math.round((sel.paid || CFG.fan.price) * CFG.sellRatio)} $`, tone: 'ghost', run: () => sell(S.fans, sel, sel.paid || CFG.fan.price) }].filter(Boolean)];
   if (sel && sel.kind === 'ups') {
     const pct = Math.round(sel.charge / CFG.power.ups.capacity * 100);
     return [`ONDULEUR — ${pct} %\n${P.onUps ? 'EN DÉCHARGE' : pct < 100 ? 'En recharge' : 'Plein'}\nSecours si surcharge/coupure`,
-      [{ label: 'VENDRE', sub: `+${Math.round(CFG.power.ups.price * CFG.sellRatio)} $`, tone: 'ghost', run: () => sell(S.upses, sel, CFG.power.ups.price) }]];
+      [{ label: 'VENDRE', sub: `+${Math.round((sel.paid || CFG.power.ups.price) * CFG.sellRatio)} $`, tone: 'ghost', run: () => sell(S.upses, sel, sel.paid || CFG.power.ups.price) }]];
   }
   return [DEFAULT_INFO, []];
 }
 
 function updateHud() {
-  const minutes = Math.min(1, S.t / CFG.nightSeconds) * 7 * 60;
-  const h = (23 + Math.floor(minutes / 60)) % 24, m = Math.floor(minutes % 60);
+  const hd = hourOfDay(), h = Math.floor(hd), m = Math.floor((hd % 1) * 60);
   $('hud-time').textContent = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
-  $('hud-phase').textContent = S.wait ? (S.wait.kind === 'prep' ? 'PRÉPA' : 'PAUSE') : CFG.phases[S.phase].name;
-  const go = $('btn-go');
-  go.hidden = !S.wait || !S.running;
-  if (S.wait) go.textContent = `${S.wait.kind === 'prep' ? 'LANCER LA NUIT' : 'REPRENDRE'} · ${Math.ceil(S.wait.left)} s`;
-  $('hud-rep').textContent = `${Math.round(S.rep)} %`;
-  $('hud-rep').style.color = S.rep < 30 ? '#FF5050' : S.rep < 60 ? '#FFB020' : '#CFE8FF';
+  $('hud-phase').textContent = `JOUR ${dayNumber()}`;
+  $('hud-rep').textContent = fmtN(S.users);
+  $('hud-sat').textContent = `${Math.round(S.rep)} %`;
+  $('hud-sat').style.color = S.rep < 50 ? '#FF5050' : S.rep < 75 ? '#FFB020' : '#00FFAA';
+  if (menuOpen) renderMenu();
   $('hud-money').textContent = `${Math.floor(S.money)} $`;
   $('hud-money').style.color = S.money < 0 ? '#FF4D4D' : '';
   const a = S.arrivedWindow.length / 3, p = S.processedWindow.length / 3;
@@ -880,7 +884,7 @@ function updateHud() {
   const P = S.power, sup = supplyNow(), ratio = sup ? P.demand / sup : 2;
   $('g-power').style.width = `${Math.max(2, Math.min(100, ratio * 100))}%`;
   $('g-power').style.background = P.tripped || ratio > 1 ? '#FF4D4D' : ratio > 0.85 ? '#FFB020' : '#00FFAA';
-  $('g-power-txt').textContent = P.tripped ? 'DISJONCTÉ' : P.outage > 0 ? (P.onUps ? 'ONDULEUR' : 'COUPURE') : `${Math.round(P.demand)}/${sup} W`;
+  $('g-power-txt').textContent = P.tripped && P.autoClear ? 'COUPURE' : P.tripped ? 'DISJONCTÉ' : P.outage > 0 ? (P.onUps ? 'ONDULEUR' : 'COUPURE') : `${Math.round(P.demand)}/${sup} W`;
 
   const [text, actions] = infoFor(S.selected);
   setInfo(text, actions);
@@ -904,9 +908,9 @@ canvas.addEventListener('pointerdown', e => {
   if (r === SLOT_ROW && i >= 0) {
     if (!S.servers[i]) {
       S.selected = null;
-      if (buy(CFG.server.price)) {
+      if (buy(CFG.slotPrices[i])) {
         S.servers[i] = newServer(); S.selected = i;
-        popups.push({ x: c + 0.5, y: SLOT_ROW - 0.1, txt: `-${CFG.server.price} $`, life: 1, bad: true });
+        popups.push({ x: c + 0.5, y: SLOT_ROW - 0.1, txt: `-${CFG.slotPrices[i]} $`, life: 1, bad: true });
       }
       return;
     }
@@ -928,43 +932,136 @@ function cleanFan(f) {
 }
 $('btn-thermal').addEventListener('click', () => { S.thermal = !S.thermal; $('btn-thermal').classList.toggle('on', S.thermal); });
 
-// ---------- Début / fin ----------
-// Étoiles : 1 = tenir jusqu'à 6 h · 2 = finir à 85 % de réputation ou plus · 3 = aucune surchauffe ni disjoncteur
-const STAR_RULES = ['Tenir jusqu\'à 6 h', 'Réputation ≥ 85 %', 'Aucune surchauffe ni disjoncteur'];
-function loadBest() { try { return JSON.parse(localStorage.getItem('surchauffe-best')) || {}; } catch { return {}; } }
-function saveBest(b) { try { localStorage.setItem('surchauffe-best', JSON.stringify(b)); } catch {} }
-
-function endGame(won) {
-  S.running = false; S.wait = null;
-  const got = [won, won && S.rep >= 85, won && S.stats.crashes === 0 && S.stats.trips === 0];
-  const stars = got.filter(Boolean).length;
-  const best = loadBest(), record = stars > (best.stars || 0) || (stars === (best.stars || 0) && S.processed > (best.processed || 0));
-  if (record) saveBest({ stars, processed: S.processed, rep: Math.round(S.rep) });
-  $('ov-title').textContent = won ? '6:00 — NUIT TENUE' : 'RÉPUTATION À 0 %';
-  $('ov-stars').innerHTML = got.map(g => `<img src="assets/sprites/etoile-${g ? 'pleine' : 'vide'}.svg" alt="">`).join('');
-  $('ov-stars').hidden = false;
-  $('ov-goals').innerHTML = got.map((g, i) => `<li class="${g ? 'ok' : ''}">${g ? '✓' : '✗'} ${STAR_RULES[i]}</li>`).join('');
-  $('ov-goals').hidden = false;
-  $('ov-text').textContent =
-    `Traitées ${S.processed} · perdues ${S.lost}\nGagné ${Math.round(S.stats.earned)} $ · facture ${S.stats.bills} $\n` +
-    `Surchauffes ${S.stats.crashes} · disj. ${S.stats.trips} · ${Math.round(S.stats.maxTemp)} °C max\nAttaques bloquées ${S.stats.ddosBlocked}/${S.stats.ddosTotal}` +
-    (record ? '\n★ NOUVEAU RECORD ★' : best.stars !== undefined ? `\nRecord : ${best.stars} étoile(s), ${best.processed} requêtes` : '');
-  $('ov-btn').textContent = 'REJOUER';
-  $('overlay').classList.remove('hidden');
+// ---------- Menu : améliorations, statistiques, options ----------
+let menuOpen = false, menuTab = 'upg', resetArmed = 0;
+function renderMenu() {
+  document.querySelectorAll('#menu-tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === menuTab));
+  let html = '';
+  if (menuTab === 'upg') {
+    html = UPGRADES.map(u => {
+      const l = lvl(u.id), max = l >= u.max, cost = upgCost(u);
+      return `<div class="upg"><div class="upg-txt"><b>${u.name}</b> <span class="lv">niv. ${l}/${u.max}</span><small>${u.desc}</small></div>` +
+        `<button data-upg="${u.id}" ${max || S.money < cost ? 'disabled' : ''}>${max ? 'MAX' : fmtN(cost) + ' $'}</button></div>`;
+    }).join('');
+  } else if (menuTab === 'stats') {
+    const st = S.stats, rows = [
+      ['Jour', dayNumber()], ['Clients', fmtN(S.users)], ['Record de clients', fmtN(st.maxUsers)],
+      ['Satisfaction', Math.round(S.rep) + ' %'], ['Requêtes traitées', fmtN(S.processed)], ['Requêtes perdues', fmtN(S.lost)],
+      ['Argent gagné', fmtN(st.earned) + ' $'], ['Factures d\'électricité', fmtN(st.bills) + ' $'],
+      ['Surchauffes', st.crashes], ['Disjoncteur sauté', st.trips], ['Température max', Math.round(st.maxTemp) + ' °C'],
+      ['Attaques bloquées', `${st.ddosBlocked}/${st.ddosTotal}`],
+    ];
+    html = `<table>${rows.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</table>`;
+  } else {
+    html = `<p class="opt">Sauvegarde automatique toutes les 5 s sur ce téléphone.<br>Ton usine continue de tourner quand le jeu est fermé.</p>` +
+      `<button id="btn-reset" class="danger">${resetArmed > Date.now() ? 'TOUCHE ENCORE POUR CONFIRMER' : 'RECOMMENCER À ZÉRO'}</button>`;
+  }
+  const body = $('menu-body');
+  if (body.dataset.html !== html) { body.innerHTML = html; body.dataset.html = html; }
 }
-$('ov-btn').addEventListener('click', () => { const th = S.thermal; newGame(); S.thermal = th; $('overlay').classList.add('hidden'); });
-$('btn-go').addEventListener('click', () => { if (S.wait) startPlay(); });
+$('btn-menu').addEventListener('click', () => { menuOpen = true; $('menu').classList.remove('hidden'); renderMenu(); });
+$('menu-close').addEventListener('click', () => { menuOpen = false; $('menu').classList.add('hidden'); });
+$('menu-tabs').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { menuTab = b.dataset.tab; renderMenu(); } });
+$('menu-body').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b || b.disabled) return;
+  if (b.dataset.upg) {
+    const u = UPGRADES.find(x => x.id === b.dataset.upg), cost = upgCost(u);
+    if (lvl(u.id) < u.max && buy(cost)) { S.upg[u.id] = lvl(u.id) + 1; S.banner = { txt: `${u.name.toUpperCase()} → NIVEAU ${S.upg[u.id]}`, life: 2 }; save(); }
+  }
+  if (b.id === 'btn-reset') {
+    if (resetArmed > Date.now()) { try { localStorage.removeItem(SAVE_KEY); } catch {} newGame(); S.started = true; resetArmed = 0; menuOpen = false; $('menu').classList.add('hidden'); save(); }
+    else resetArmed = Date.now() + 3000;
+  }
+  renderMenu();
+});
+
+// ---------- Sauvegarde + temps hors ligne ----------
+const SAVE_KEY = 'surchauffe-infini';
+function serialize() {
+  return {
+    v: 1, savedAt: Date.now(), t: S.t, money: S.money, users: S.users, rep: S.rep, mode: S.mode, upg: S.upg,
+    processed: S.processed, lost: S.lost, stats: S.stats, nextEvent: S.nextEvent, firewall: S.firewall,
+    viral: S.viral, heatwave: S.heatwave,
+    servers: S.servers.map(sv => sv && { off: sv.off, processed: sv.processed, crashed: sv.crashed }),
+    fans: S.fans.map(f => ({ c: f.c, r: f.r, speed: f.speed, filter: !!f.filter, blocked: !!f.blocked, paid: f.paid })),
+    upses: S.upses.map(u => ({ c: u.c, r: u.r, charge: u.charge, paid: u.paid })),
+    power: { cap: S.power.cap, upgrades: S.power.upgrades, tripped: S.power.tripped, autoClear: !!S.power.autoClear, outage: S.power.outage },
+    T: S.T.map(t => Math.round(t * 10) / 10),
+  };
+}
+function save() { if (catchup || !S || !S.started) return; try { localStorage.setItem(SAVE_KEY, JSON.stringify(serialize())); } catch {} }
+function load() {
+  let d; try { d = JSON.parse(localStorage.getItem(SAVE_KEY)); } catch {}
+  if (!d || d.v !== 1) return null;
+  newGame();
+  Object.assign(S, { t: d.t, money: d.money, users: d.users, rep: d.rep, mode: d.mode, upg: d.upg || {}, processed: d.processed, lost: d.lost,
+    stats: { ...S.stats, ...d.stats }, nextEvent: d.nextEvent, firewall: d.firewall, viral: d.viral || 0, heatwave: d.heatwave || 0 });
+  S.servers = d.servers.map(x => x && Object.assign(newServer(), x));
+  S.fans = d.fans.map(f => ({ kind: 'fan', angle: 0, ...f }));
+  S.upses = d.upses.map(u => ({ kind: 'ups', ...u }));
+  Object.assign(S.power, d.power);
+  if (d.T && d.T.length === S.T.length) S.T = d.T;
+  S.started = true;
+  return d.savedAt;
+}
+
+// Simulation accélérée du temps passé loin du jeu : exactement les mêmes règles qu'en jeu
+let catchup = null;
+function startCatchup(seconds) {
+  if (seconds < 5) return;
+  const before = { money: S.money, users: S.users, processed: S.processed, lost: S.lost, trips: S.stats.trips, crashes: S.stats.crashes, rep: S.rep };
+  catchup = { total: seconds, done: 0, before };
+  $('overlay').classList.remove('hidden');
+  $('ov-btn').hidden = true;
+  catchupChunk();
+}
+function catchupChunk() {
+  const C2 = catchup, dt = 0.2, t0 = performance.now();
+  while (C2.done < C2.total && performance.now() - t0 < 40) {   // 40 ms de calcul par image : l'écran reste fluide
+    const h = Math.min(dt, C2.total - C2.done); step(h); C2.done += h;
+  }
+  popups.length = 0; S.particles = []; flash = 0;
+  $('ov-title').textContent = 'TON ABSENCE';
+  $('ov-text').textContent = `Ton usine tourne en accéléré : ${fmtDur(C2.done)} / ${fmtDur(C2.total)}`;
+  if (C2.done < C2.total) { setTimeout(catchupChunk, 0); return; }
+  const b = C2.before, st = S.stats, du = S.users - b.users;
+  $('ov-text').textContent =
+    `Absent ${fmtDur(C2.total)}\n\n` +
+    `Argent : ${S.money - b.money >= 0 ? '+' : ''}${fmtN(S.money - b.money)} $\n` +
+    `Clients : ${du >= 0 ? '+' : '−'}${fmtN(Math.abs(du))} (${fmtN(S.users)})\n` +
+    `Requêtes : ${fmtN(S.processed - b.processed)} traitées, ${fmtN(S.lost - b.lost)} perdues\n` +
+    `Satisfaction : ${Math.round(b.rep)} % → ${Math.round(S.rep)} %` +
+    (st.trips > b.trips ? `\n⚡ Le disjoncteur a sauté ${st.trips - b.trips} fois` : '') +
+    (st.crashes > b.crashes ? `\n🔥 ${st.crashes - b.crashes} surchauffe(s)` : '') +
+    (S.power.tripped && !S.power.autoClear ? '\n\nLE SITE EST HORS LIGNE : réarme le tableau électrique !' : '');
+  $('ov-btn').textContent = 'CONTINUER'; $('ov-btn').hidden = false;
+  catchup = null; save();
+}
+const fmtDur = s => s >= 86400 ? `${Math.floor(s / 86400)} j ${Math.floor(s % 86400 / 3600)} h` : s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} min` : s >= 60 ? `${Math.floor(s / 60)} min ${Math.floor(s % 60)} s` : `${Math.floor(s)} s`;
+
+$('ov-btn').addEventListener('click', () => { $('overlay').classList.add('hidden'); S.running = true; S.started = true; save(); });
+// téléphone verrouillé / appli en arrière-plan : on sauvegarde, et au retour on rattrape le temps écoulé
+let hiddenAt = 0;
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { hiddenAt = Date.now(); save(); }
+  else if (hiddenAt && !catchup) { const gone = (Date.now() - hiddenAt) / 1000; hiddenAt = 0; last = performance.now(); startCatchup(gone); }
+});
+window.addEventListener('pagehide', save);
+setInterval(save, 5000);
 
 // ---------- Boucle ----------
 let last = performance.now();
 function loop(now) {
   const dt = Math.min(0.1, (now - last) / 1000); last = now;
-  let acc = dt; while (acc > 0) { const h = Math.min(0.02, acc); step(h); acc -= h; }
+  if (!catchup) { let acc = dt; while (acc > 0) { const h = Math.min(0.02, acc); step(h); acc -= h; } }
   draw(dt); updateHud();
   requestAnimationFrame(loop);
 }
 
 new ResizeObserver(resize).observe(document.getElementById('stage'));
-newGame(); S.running = false; S.thermal = false;
-$('overlay').classList.remove('hidden');
-resize(); requestAnimationFrame(loop);
+resize();
+const savedAt = load();
+if (savedAt) { S.running = true; startCatchup((Date.now() - savedAt) / 1000); }
+else { newGame(); S.running = false; $('overlay').classList.remove('hidden'); }
+S.thermal = false;
+requestAnimationFrame(loop);

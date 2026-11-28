@@ -11,6 +11,7 @@ Jeu mobile (site web installable) : tu es l'admin de nuit d'une salle serveur. F
 Settings → Pages → Source : *Deploy from a branch* → `main` / `(root)` → Save.
 
 ## Avancement
+- [x] Mode infini : progression continue, clients, améliorations (menu), événements au hasard, sauvegarde auto, usine qui tourne hors ligne
 - [x] Étape 1 — prototype : grille, arrivée Internet, un serveur, requêtes web
 - [x] Étape 2 — load balancer, plusieurs serveurs, files
 - [x] Étape 3 — chaleur + ventilateurs
