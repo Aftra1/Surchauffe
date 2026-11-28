@@ -13,6 +13,7 @@ Jeu mobile (site web installable) : tu es l'admin de nuit d'une salle serveur. F
 Settings → Pages → Source : *Deploy from a branch* → `main` / `(root)` → Save.
 
 ## Avancement
+- [x] **Fin de partie** — au rang Géant du cloud : 5 nouvelles villes (Dubaï, Johannesburg, Séoul, Toronto, Stockholm) et la région Afrique et Moyen-Orient, baies Gen 2 et Gen 3 (capacité ×2 par datacenter), 3 mégaprojets (câble sous-marin, satellites, datacenter polaire) ; écran de fin à 10 millions de clients (Empire mondial, vers 4 jours de jeu) ; hors ligne, la salle ne fait plus baisser la satisfaction
 - [x] **Grosse mise à jour « Cloud Empire »** (tout le monde repart de zéro) — rangs Garage → Empire mondial, valorisation, écran Société (bouton globe) : datacenters sur la carte du monde (10 villes, 5 régions, heures de pointe décalées, baies, refroidissement, managers, crises), employés, campagnes marketing, rachats de concurrents ; plus de bourse (boutique de bonus par rang) ; 1 million de clients en ~2 jours de jeu
 - [x] Mode infini : progression continue, clients, améliorations (menu), événements au hasard, sauvegarde auto, usine qui tourne hors ligne
 - [x] Étape 1 — prototype : grille, arrivée Internet, un serveur, requêtes web

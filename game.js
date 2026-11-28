@@ -100,7 +100,7 @@ const RANKS = [
   { name: 'PME',             at: 5000,     unlock: 'de nouvelles villes et les influenceurs' },
   { name: 'Scale-up',        at: 50000,    unlock: 'la pub TV et les ingénieurs seniors' },
   { name: 'Licorne',         at: 250000,   unlock: 'la pub mondiale' },
-  { name: 'Géant du cloud',  at: 1000000 },
+  { name: 'Géant du cloud',  at: 1000000,  unlock: '5 nouvelles villes, les baies Gen 2/3 et les mégaprojets' },
   { name: 'Empire mondial',  at: 10000000 },
 ];
 // ===================== EMPIRE MONDIAL : datacenters sur la carte du monde =====================
@@ -110,7 +110,10 @@ const REGIONS = {
   sa: { name: 'Amérique du Sud',  tz: -3, w: 0.10 },
   as: { name: 'Asie',             tz: 8,  w: 0.22 },
   oc: { name: 'Océanie',          tz: 10, w: 0.08 },
+  af: { name: 'Afrique et Moyen-Orient', tz: 3, w: 0.10, rank: 5 },   // marché ouvert au rang Géant du cloud
 };
+const regOpen = reg => (S.rank || 0) >= (REGIONS[reg].rank || 0);
+const regW = reg => { let t = 0; for (const k in REGIONS) if (regOpen(k)) t += REGIONS[k].w; return regOpen(reg) ? REGIONS[reg].w / t : 0; };
 const CITIES = [
   { id: 'paris',     name: 'Paris',         reg: 'eu', lon: 2.35,   lat: 48.85, rank: 1, lx: 4, ly: 24 },
   { id: 'londres',   name: 'Londres',       reg: 'eu', lon: -0.12,  lat: 51.5,  rank: 1, lx: -26, ly: 2 },
@@ -122,9 +125,23 @@ const CITIES = [
   { id: 'singapour', name: 'Singapour',     reg: 'as', lon: 103.8,  lat: 1.35,  rank: 4 },
   { id: 'mumbai',    name: 'Mumbai',        reg: 'as', lon: 72.8,   lat: 19.1,  rank: 4 },
   { id: 'sydney',    name: 'Sydney',        reg: 'oc', lon: 151.2,  lat: -33.9, rank: 4 },
+  { id: 'dubai',     name: 'Dubaï',         reg: 'af', lon: 55.3,   lat: 25.2,  rank: 5, lx: -12 },
+  { id: 'joburg',    name: 'Johannesburg',  reg: 'af', lon: 28,     lat: -26.2, rank: 5 },
+  { id: 'seoul',     name: 'Séoul',         reg: 'as', lon: 127,    lat: 37.6,  rank: 5, lx: -14, ly: -2 },
+  { id: 'toronto',   name: 'Toronto',       reg: 'na', lon: -79.4,  lat: 43.7,  rank: 5, lx: -10, ly: -4 },
+  { id: 'stockholm', name: 'Stockholm',     reg: 'eu', lon: 18.1,   lat: 59.3,  rank: 5 },
 ];
+// Baies nouvelle génération (par datacenter) et mégaprojets : la fin de partie, à partir du rang Géant du cloud
+const GENS = [{ name: 'Gen 1', mult: 1 }, { name: 'Gen 2', mult: 2, price: 4e8 }, { name: 'Gen 3', mult: 4, price: 1.5e9 }];
+const genPrice = d => Math.round(GENS[(d.gen || 0) + 1].price * (1 + d.racks / 20));
+const MEGA = [
+  { id: 'cable', name: 'Câble sous-marin',     txt: 'Les continents s\'entraident à 100 % (au lieu de 70 %) et +10 % de revenus des datacenters', price: 3e9 },
+  { id: 'sat',   name: 'Satellites',           txt: 'Deux fois moins de crises, plus aucune coupure de courant dans les datacenters', price: 8e9 },
+  { id: 'polar', name: 'Datacenter polaire',   txt: '+25 % de capacité partout et entretien des baies divisé par 2 (refroidissement gratuit)', price: 2e10 },
+];
+const hasMega = id => !!(S && S.world && (S.world.mega || []).includes(id));
 const WCFG = {
-  dcPrices: [150e3, 600e3, 2.5e6, 10e6, 40e6, 150e6, 500e6, 1.5e9, 4e9, 1e10],
+  dcPrices: [150e3, 600e3, 2.5e6, 10e6, 40e6, 150e6, 500e6, 1.2e9, 2e9, 3e9, 4e9, 5e9, 6.5e9, 8e9, 1e10],
   rackPrice: 20000, rackGrowth: 1.04, rackCap: 2500, rackUpkeep: 12,   // clients par baie, $/s par baie
   coolPrice: 60000, coolMax: 3,                                            // +10 % de capacité par niveau, moins de surchauffes
   mgrHire: 50000, mgrSalary: 15,
@@ -151,6 +168,7 @@ const RIVALS = [
 const W = () => S.world || (S.world = { dcs: [], staff: { ing: 0, com: 0, tech: 0 }, cds: {}, bought: [], nextCrisis: 0, last: {} });
 const worldDCs = () => (S && S.world ? S.world.dcs : []);
 const cityOf = id => CITIES.find(c => c.id === id);
+const rackUpkeepAll = () => totalRacks() * WCFG.rackUpkeep * (hasMega('polar') ? 0.5 : 1);
 const totalRacks = () => worldDCs().reduce((a, d) => a + d.racks, 0);
 const dcPrice = () => WCFG.dcPrices[Math.min(WCFG.dcPrices.length - 1, worldDCs().length)];
 const rackPrice2 = () => Math.round(WCFG.rackPrice * Math.pow(WCFG.rackGrowth, totalRacks()));
@@ -159,7 +177,7 @@ const staffN = k => (W().staff[k] || 0);
 const rankPay = () => 1 + 0.5 * (S.rank || 0);
 const staffHire = k => Math.round(STAFF[k].salary * 600 * Math.pow(1.25, staffN(k)) * rankPay());
 const salaries = () => Object.keys(STAFF).reduce((a, k) => a + staffN(k) * STAFF[k].salary * rankPay(), 0) + worldDCs().filter(d => d.mgr).length * WCFG.mgrSalary * rankPay();
-const dcCap = d => d.racks * WCFG.rackCap * (1 + 0.5 * Math.max(0, (S.rank || 0) - 3)) * (1 + 0.1 * (d.cool || 0)) * (1 + 0.05 * staffN('ing')) * (hasRes('dcopt') ? 1.25 : 1) * (d.crisis ? WCFG.crisisMult[d.crisis.type] : 1);
+const dcCap = d => d.racks * WCFG.rackCap * (1 + 0.5 * Math.max(0, (S.rank || 0) - 3)) * (1 + 0.1 * (d.cool || 0)) * (1 + 0.05 * staffN('ing')) * (hasRes('dcopt') ? 1.25 : 1) * (d.crisis ? WCFG.crisisMult[d.crisis.type] : 1) * GENS[d.gen || 0].mult * (hasMega('polar') ? 1.25 : 1);
 const localHour = reg => ((hourOfDay() - 1 + REGIONS[reg].tz) % 24 + 24) % 24;
 const regionLoad = reg => 0.7 + 0.35 * Math.cos(2 * Math.PI * (localHour(reg) - 15) / 24);   // pic vers 15 h locale
 const roomW = () => (S.world && S.world.roomW != null ? S.world.roomW : 1);   // poids de la salle dans la satisfaction
@@ -169,18 +187,18 @@ function worldFlow() {                            // répartition du trafic entr
   const C = S.users + contractUsers(), rest = Math.max(0, C - roomClients());
   let served = 0, unmet = 0, spare = 0; const per = {};
   for (const reg in REGIONS) {
-    const dem = rest * REGIONS[reg].w * regionLoad(reg), cap = worldDCs().filter(d => cityOf(d.city).reg === reg).reduce((a, d) => a + dcCap(d), 0);
+    const dem = rest * regW(reg) * regionLoad(reg), cap = worldDCs().filter(d => cityOf(d.city).reg === reg).reduce((a, d) => a + dcCap(d), 0);
     const sv = Math.min(dem, cap); served += sv; unmet += dem - sv; spare += cap - sv; per[reg] = { dem, cap, sv };
   }
-  const cross = Math.min(unmet, spare * 0.7);    // un autre continent peut aider, avec de la latence
+  const cross = Math.min(unmet, spare * (hasMega('cable') ? 1 : 0.7));    // un autre continent peut aider, avec de la latence
   served += cross; unmet -= cross;
   return { C, rest, served, unmet, u: C > 0 ? unmet / C : 0, per, cap: worldDCs().reduce((a, d) => a + dcCap(d), 0) };
 }
 function stepWorld(dt) {
   const w = W(), F = worldFlow(); w.last = F;
   // revenus des datacenters et dépenses (baies, salaires)
-  const income = F.served / CFG.users.perReq * gainPerReq() * 1.8 * 0.85 * dt;
-  const costs = (totalRacks() * WCFG.rackUpkeep + salaries()) * dt;
+  const income = F.served / CFG.users.perReq * gainPerReq() * 1.8 * 0.85 * (hasMega('cable') ? 1.1 : 1) * dt;
+  const costs = (rackUpkeepAll() + salaries()) * dt;
   S.money += income - costs; S.stats.earned += income; S.stats.bills += costs; S.stats.dcEarned = (S.stats.dcEarned || 0) + income;
   // croissance : bouche-à-oreille (fort au début) + effet boule de neige, freinés si des clients ne sont pas servis
   const sf = Math.max(0, Math.min(1, (S.rep - 40) / 45)), C = S.users;
@@ -204,11 +222,11 @@ function stepWorld(dt) {
     if (d.crisis.age >= fix) { d.crisis = null; S.stats.crisesFixed = (S.stats.crisesFixed || 0) + 1; }
   }
   if (!catchup && worldDCs().length && S.t >= (w.nextCrisis || 0)) {
-    w.nextCrisis = S.t + WCFG.crisisEvery[0] + rng() * (WCFG.crisisEvery[1] - WCFG.crisisEvery[0]);
+    w.nextCrisis = S.t + (WCFG.crisisEvery[0] + rng() * (WCFG.crisisEvery[1] - WCFG.crisisEvery[0])) * (hasMega('sat') ? 2 : 1);
     if (w.nextCrisis && S.t > 60) {
       const d = worldDCs()[Math.floor(rng() * worldDCs().length)];
       if (d && !d.crisis) {
-        const types = ['panne', 'coupure', ...(rng() > (d.cool || 0) * 0.3 ? ['surchauffe', 'surchauffe'] : [])], type = types[Math.floor(rng() * types.length)];
+        const types = ['panne', ...(hasMega('sat') ? [] : ['coupure']), ...(rng() > (d.cool || 0) * 0.3 ? ['surchauffe', 'surchauffe'] : [])], type = types[Math.floor(rng() * types.length)];
         d.crisis = { type, age: 0 }; S.banner = { txt: `CRISE À ${cityOf(d.city).name.toUpperCase()} : ${type.toUpperCase()} (OUVRE LA CARTE)`, life: 4, bad: true }; sfx('alarm');
       }
     }
@@ -247,6 +265,9 @@ const ACH = [
   { id: 'dc',      name: 'Multi-site',          txt: 'Construire un premier datacenter',         ok: () => worldDCs().length >= 1 },
   { id: 'licorne', name: 'Licorne',              txt: 'Atteindre le rang Licorne (250 000 clients)', ok: () => (S.rank || 0) >= 4 },
   { id: 'geant',   name: 'Géant du cloud',       txt: 'Atteindre 1 million de clients',           ok: () => (S.rank || 0) >= 5 },
+  { id: 'empire',  name: 'Empire mondial',       txt: 'Atteindre 10 millions de clients',         ok: () => (S.rank || 0) >= 6 },
+  { id: 'gen3',    name: 'Dernière génération',  txt: 'Passer un datacenter en baies Gen 3',      ok: () => worldDCs().some(d => (d.gen || 0) >= 2) },
+  { id: 'mega3',   name: 'Bâtisseur',            txt: 'Construire les 3 mégaprojets',             ok: () => (S.world && (S.world.mega || []).length >= 3) },
   { id: 'dc5',     name: 'Présence mondiale',    txt: 'Avoir 5 datacenters dans le monde',        ok: () => worldDCs().length >= 5 },
 ];
 // ---------- Missions du jour (renouvelées chaque jour réel, elles avancent aussi hors ligne) ----------
@@ -285,6 +306,22 @@ function stepSaturation(dt) {
   const advice = worst === 'db' ? 'AJOUTE UN SERVEUR BDD' : worst === 'ai' ? 'AJOUTE UN SERVEUR GPU' : (worst === 'image' || worst === 'stream') ? 'AJOUTE UN GPU OU UN SERVEUR' : 'AJOUTE UN SERVEUR OU AMÉLIORE LE LOAD BALANCER';
   S.banner = { txt: `${REQ[worst].name.toUpperCase()} : ${n} PERDUES EN 10 s — ${advice}`, life: 4, bad: true }; S.satCool = S.t + 90;
 }
+function showWin() {                               // écran de fin : Empire mondial atteint, on peut continuer
+  S.winPending = false;
+  const w = W(), st = S.stats;
+  $('ov-title').textContent = 'EMPIRE MONDIAL !';
+  $('ov-stars').hidden = true; $('ov-goals').hidden = true; $('ov-prog').hidden = true; $('ov-name').hidden = true;
+  $('ov-text').textContent = `${companyName()} est devenue la plus grande société du cloud de la planète.\n\n` +
+    `Temps de jeu : ${fmtDur(S.t)} (jour ${dayNumber()})\n` +
+    `Clients : ${fmtN(S.users)}\n` +
+    `Datacenters : ${worldDCs().length} dans ${new Set(worldDCs().map(d => cityOf(d.city).reg)).size} régions · ${totalRacks()} baies\n` +
+    `Rachats : ${w.bought.length} · mégaprojets : ${(w.mega || []).length}\n` +
+    `Argent gagné : ${fmtN(st.earned)} $\n` +
+    `Valeur de l'entreprise : ${fmtN(valuation())} $\n` +
+    `\nTu peux continuer à grandir.`;
+  $('ov-btn').textContent = 'CONTINUER À JOUER'; $('ov-btn').hidden = false;
+  $('overlay').classList.remove('hidden'); S.running = false; sfx('ipo');
+}
 const valuation = () => Math.round(Math.max(0, incomePerHour()) * 15 + S.users * 60 + S.money * 0.5);
 function stepRank() {
   const r = rankOf(S.users);
@@ -294,6 +331,7 @@ function stepRank() {
     S.banner = { txt: `NOUVEAU RANG : ${RANKS[r].name.toUpperCase()} ! +1 POINT DE BOUTIQUE`, life: 4.5 }; sfx('ipo');
     if (!catchup) celebrate(RANKS[r].name.toUpperCase(), RANKS[r].unlock ? `Débloqué : ${RANKS[r].unlock}` : `${fmtN(RANKS[r].at)} clients`);
   }
+  if ((S.rank || 0) >= RANKS.length - 1 && !S.won) { S.won = true; META.wins = (META.wins || 0) + 1; saveMeta(); if (catchup) S.winPending = true; else setTimeout(showWin, 4200); }
   const best = META.best || (META.best = { rank: 0, users: 0 });
   if (S.users > best.users) { best.users = Math.round(S.users); best.dcs = Math.max(best.dcs || 0, worldDCs().length); best.days = Math.max(best.days || 0, dayNumber()); }
 }
@@ -2311,13 +2349,14 @@ function renderWorld() {
       const cap = dcCap(d), load = pr.cap ? Math.min(1, pr.sv / pr.cap) : 0;
       html = `<div class="goal contract"><div class="goal-top"><b>DATACENTER ${c.name.toUpperCase()}</b><span>${String(Math.floor(localHour(c.reg))).padStart(2, '0')} h</span></div>` +
         (d.crisis ? `<small class="warn">CRISE : ${d.crisis.type.toUpperCase()} — capacité ×${WCFG.crisisMult[d.crisis.type]}${d.mgr ? ' (le manager s\'en occupe)' : staffN('tech') ? ' (les techniciens arrivent)' : ''}</small>` : '') +
-        `<small>${d.racks} baie(s) · ${fmtN(cap)} clients · charge régionale ${Math.round(load * 100)} %<br>Refroidissement niv. ${d.cool || 0}/${WCFG.coolMax} · ${d.mgr ? 'Manager en poste' : 'Pas de manager'} · entretien ${fmtN(d.racks * WCFG.rackUpkeep)} $/s</small>` +
+        `<small>${d.racks} baie(s) · ${fmtN(cap)} clients · charge régionale ${Math.round(load * 100)} %<br>Refroidissement niv. ${d.cool || 0}/${WCFG.coolMax} · ${d.mgr ? 'Manager en poste' : 'Pas de manager'} · entretien ${fmtN(d.racks * WCFG.rackUpkeep * (hasMega('polar') ? 0.5 : 1))} $/s · baies ${GENS[d.gen || 0].name}</small>` +
         `<div class="row2"><button data-dc="rack" ${S.money < rackPrice2() ? 'disabled' : ''}>+1 BAIE ${fmtN(rackPrice2())} $</button>` +
         ((d.cool || 0) < WCFG.coolMax ? `<button data-dc="cool" ${S.money < coolPrice(d) ? 'disabled' : ''}>REFROID. ${fmtN(coolPrice(d))} $</button>` : '<button disabled>REFROID. MAX</button>') + `</div>` +
         `<div class="row2">${d.mgr ? '<button disabled>MANAGER ✓</button>' : `<button data-dc="mgr" ${S.money < WCFG.mgrHire * (1 + rk) ? 'disabled' : ''}>MANAGER ${fmtN(WCFG.mgrHire * (1 + rk))} $</button>`}` +
-        (d.crisis ? `<button data-dc="fix" class="danger2">RÉSOUDRE ${fmtN(fixPrice())} $</button>` : '<span></span>') + `</div></div>`;
+        (d.crisis ? `<button data-dc="fix" class="danger2">RÉSOUDRE ${fmtN(fixPrice())} $</button>` : '<span></span>') + `</div>` +
+        ((d.gen || 0) < GENS.length - 1 ? (rk >= 5 ? `<button data-dc="gen" class="wide" ${S.money < genPrice(d) ? 'disabled' : ''}>PASSER EN ${GENS[(d.gen || 0) + 1].name.toUpperCase()} (CAPACITÉ ×2) — ${fmtN(genPrice(d))} $</button>` : `<small class="opt">Baies Gen 2 au rang ${RANKS[5].name}</small>`) : '') + `</div>`;
     }
-    html += `<p class="opt">Touche une ville sur la carte. ${worldDCs().length} datacenter(s) · ${totalRacks()} baies · dépenses ${fmtN(totalRacks() * WCFG.rackUpkeep + salaries())} $/s</p>`;
+    html += `<p class="opt">Touche une ville sur la carte. ${worldDCs().length} datacenter(s) · ${totalRacks()} baies · dépenses ${fmtN(rackUpkeepAll() + salaries())} $/s</p>`;
   } else if (wTab === 'staff') {
     html = Object.entries(STAFF).map(([k, st]) => `<div class="upg"><div class="upg-txt"><b>${st.name}</b> <span class="lv">${staffN(k)}</span><small>${st.txt} · salaire ${fmtN(st.salary * rankPay())} $/s chacun</small></div>` +
       `<div class="col2"><button data-hire="${k}" ${S.money < staffHire(k) ? 'disabled' : ''}>${fmtN(staffHire(k))} $</button>${staffN(k) ? `<button data-fire="${k}" class="ghost">RENVOYER</button>` : ''}</div></div>`).join('') +
@@ -2330,7 +2369,10 @@ function renderWorld() {
   } else {
     html = RIVALS.map(rv => { const own = w.bought.includes(rv.id), lock = rk < rv.rank;
       return `<div class="upg"><div class="upg-txt"><b>${rv.name}</b><small>${fmtN(rv.users)} clients récupérés d'un coup${rv.id === 'nimbus' ? ' · ton concurrent arrête de te voler des clients' : ''}</small></div>` +
-        `<button data-rival="${rv.id}" ${own || lock || S.money < rv.price ? 'disabled' : ''}>${own ? 'RACHETÉ ✓' : lock ? `🔒 ${RANKS[rv.rank].name}` : fmtN(rv.price) + ' $'}</button></div>`; }).join('');
+        `<button data-rival="${rv.id}" ${own || lock || S.money < rv.price ? 'disabled' : ''}>${own ? 'RACHETÉ ✓' : lock ? `🔒 ${RANKS[rv.rank].name}` : fmtN(rv.price) + ' $'}</button></div>`; }).join('') +
+      `<p class="opt"><b>MÉGAPROJETS</b></p>` + MEGA.map(m => { const own = (w.mega || []).includes(m.id), lock = rk < 5;
+        return `<div class="upg"><div class="upg-txt"><b>${m.name}</b><small>${m.txt}</small></div>` +
+          `<button data-mega="${m.id}" ${own || lock || S.money < m.price ? 'disabled' : ''}>${own ? 'CONSTRUIT ✓' : lock ? `🔒 ${RANKS[5].name}` : fmtN(m.price) + ' $'}</button></div>`; }).join('');
   }
   html = T(html); const body = $('world-body'); if (body.dataset.html !== html) { body.innerHTML = html; body.dataset.html = html; }
 }
@@ -2350,6 +2392,9 @@ $('world-body').addEventListener('click', e => {
   const w = W(), d = worldDCs().find(o => o.city === wSel), rk = S.rank || 0;
   if (b.dataset.dc === 'build' && !d && buy(dcPrice())) { w.dcs.push({ city: wSel, racks: 1, cool: 0, mgr: false, crisis: null }); S.banner = { txt: `DATACENTER OUVERT À ${cityOf(wSel).name.toUpperCase()} !`, life: 3.5 }; sfx('ipo'); celebrate('NOUVEAU DATACENTER', cityOf(wSel).name); }
   if (b.dataset.dc === 'rack' && d && buy(rackPrice2())) d.racks++;
+  if (b.dataset.dc === 'gen' && d && rk >= 5 && (d.gen || 0) < GENS.length - 1 && buy(genPrice(d))) { d.gen = (d.gen || 0) + 1; S.banner = { txt: `${cityOf(d.city).name.toUpperCase()} PASSE EN BAIES ${GENS[d.gen].name.toUpperCase()} : CAPACITÉ ×2`, life: 3.5 }; sfx('ipo'); }
+  if (b.dataset.mega) { const m = MEGA.find(x => x.id === b.dataset.mega); w.mega = w.mega || [];
+    if (!w.mega.includes(m.id) && rk >= 5 && buy(m.price)) { w.mega.push(m.id); S.banner = { txt: `MÉGAPROJET TERMINÉ : ${m.name.toUpperCase()} !`, life: 4 }; sfx('ipo'); celebrate('MÉGAPROJET', m.name); } }
   if (b.dataset.dc === 'cool' && d && (d.cool || 0) < WCFG.coolMax && buy(coolPrice(d))) d.cool = (d.cool || 0) + 1;
   if (b.dataset.dc === 'mgr' && d && !d.mgr && buy(WCFG.mgrHire * (1 + rk))) d.mgr = true;
   if (b.dataset.dc === 'fix' && d && d.crisis && buy(fixPrice())) { d.crisis = null; S.stats.crisesFixed = (S.stats.crisesFixed || 0) + 1; }
@@ -2578,6 +2623,7 @@ function catchupChunk() {
   const SIM = CFG.offline.fullSim, sim = Math.min(C2.total, SIM);
   while (C2.done < sim && performance.now() - t0 < 120) {  // gros paquets de calcul : l'écran derrière n'est pas redessiné pendant ce temps
     const h = Math.min(dt, sim - C2.done); step(h); C2.done += h;
+    if (S.rep < C2.before.rep && !(S.world && S.world.last && S.world.last.u > 0.02)) S.rep = C2.before.rep;   // hors ligne, la salle ne fait plus baisser la satisfaction
     if (C2.total > SIM && !C2.snap && C2.done >= SIM / 2) C2.snap = offlineSnap();
     if (S.banner && S.banner !== C2.lastBanner) {          // tout ce qui s'affiche en bandeau devient une ligne du journal
       const txt = S.banner.txt;
@@ -2637,6 +2683,7 @@ function catchupChunk() {
   popups.push = pushPopup;
   $('ov-btn').textContent = 'CONTINUER'; $('ov-btn').hidden = false;
   catchup = null; save();
+  if (S.winPending) setTimeout(showWin, 300);
 }
 const fmtDur = s => s >= 86400 ? `${Math.floor(s / 86400)} j ${Math.floor(s % 86400 / 3600)} h` : s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} min` : s >= 60 ? `${Math.floor(s / 60)} min${s % 60 >= 1 ? ` ${Math.floor(s % 60)} s` : ''}` : `${Math.floor(s)} s`;
 
