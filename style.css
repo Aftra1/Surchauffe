@@ -128,3 +128,6 @@ body { display: flex; flex-direction: column; gap: 8px; padding: calc(env(safe-a
 .ipo-btn { margin-top: 8px; width: 100%; font: inherit; font-size: 12px; font-weight: 800; color: var(--room-bg); background: var(--accent-amber); border: 0; border-radius: 8px; padding: 10px; }
 
 .okc { color: var(--accent-green); }
+
+#info-actions.compact { gap: 4px; }
+#info-actions.compact button { padding: 4px 10px; font-size: 10.5px; }

@@ -195,9 +195,35 @@ const contractUsers = () => (S.contract && S.contract.state === 'active' ? S.con
 
 const subPrice = () => Math.round(CFG.power.upgradePrice * Math.pow(CFG.power.upgradeGrowth, S.power.upgrades));
 
+// Types de requêtes : débloqués selon le nombre de clients (poids = part du trafic)
+const REQ = {
+  web:    { name: 'Page web',        color: '#3BA0FF', w: 1,   gain: 1, timeout: 8,  users: 0,   weight: 60 },
+  image:  { name: 'Image',           color: '#2FE0C8', w: 2,   gain: 2, timeout: 10, users: 80,  weight: 22 },
+  db:     { name: 'Base de données', color: '#B98CFF', w: 2.5, gain: 3, timeout: 12, users: 200, weight: 12 },
+  stream: { name: 'Streaming',       color: '#FF8A3D', w: 4,   gain: 5, timeout: 10, users: 450, weight: 7 },
+  pay:    { name: 'Paiement',        color: '#FFE27A', w: 1,   gain: 8, timeout: 5,  users: 900, weight: 4 },
+};
+const typeUnlocked = t => S.users >= REQ[t].users || (S.typesSeen || []).includes(t);
+function pickType() {
+  const ts = Object.keys(REQ).filter(typeUnlocked), tot = ts.reduce((a, t) => a + REQ[t].weight, 0);
+  let x = Math.random() * tot;
+  for (const t of ts) { x -= REQ[t].weight; if (x <= 0) return t; }
+  return 'web';
+}
+const tmo = q => REQ[q.type || 'web'].timeout;
+// Types de serveurs : standard, BDD (seul à traiter la base de données), GPU (2× plus rapide sur images et streaming)
+const KINDS = {
+  std: { name: 'Standard', mult: 1,   unlock: null,     accepts: t => t !== 'db' },
+  db:  { name: 'BDD',      mult: 1.5, unlock: 'db',     accepts: t => t === 'db' || t === 'web' },
+  gpu: { name: 'GPU',      mult: 2,   unlock: 'stream', accepts: t => t !== 'db', fast: ['image', 'stream'] },
+};
+const kindOf = sv => KINDS[sv.kind || 'std'];
+const preferred = t => (t === 'db' ? 'db' : t === 'image' || t === 'stream' ? 'gpu' : 'std');
+
 const MODES = [
   { id: 'rr',    name: 'TOUR PAR TOUR' },
   { id: 'least', name: 'MOINS CHARGÉ' },
+  { id: 'type',  name: 'PAR TYPE' },
 ];
 
 // ---------- Plan de la salle ----------
@@ -493,14 +519,16 @@ function stepHeat(dt) {
   S.T = N;
 }
 
-function pickServer() {
-  const ids = S.servers.map((s, i) => (s && freeRoom(s) > 0 ? i : -1)).filter(i => i >= 0);
+function pickServer(q) {
+  const t = q.type || 'web';
+  const ids = S.servers.map((s, i) => (s && freeRoom(s) > 0 && kindOf(s).accepts(t) ? i : -1)).filter(i => i >= 0);
   if (!ids.length) return -1;
-  if (MODES[S.mode].id === 'least') {
-    return ids.reduce((best, i) => {
-      const load = s => s.cores.length + s.queue.length + s.incoming;
-      return load(S.servers[i]) < load(S.servers[best]) ? i : best;
-    }, ids[0]);
+  const load = s => s.cores.length + s.queue.length + s.incoming;
+  const least = list => list.reduce((best, i) => load(S.servers[i]) < load(S.servers[best]) ? i : best, list[0]);
+  if (MODES[S.mode].id === 'least') return least(ids);
+  if (MODES[S.mode].id === 'type') {             // chaque requête vers le serveur fait pour elle, sinon le moins chargé
+    const pref = ids.filter(i => (S.servers[i].kind || 'std') === preferred(t));
+    return least(pref.length ? pref : ids);
   }
   // tour par tour : prochain serveur disponible après le dernier utilisé
   const n = S.servers.length;
@@ -521,7 +549,12 @@ function step(dt) {
   else S.spawnAcc += effectiveRate() * dt;
   while (S.spawnAcc >= 1) {
     S.spawnAcc -= 1;
-    S.inbound.push({ d: 0, age: 0 });
+    const type = pickType();
+    if (!(S.typesSeen || (S.typesSeen = [])).includes(type)) {
+      S.typesSeen.push(type);
+      if (type !== 'web') S.banner = { txt: type === 'db' ? 'NOUVEAU : REQUÊTES BASE DE DONNÉES — IL FAUT UN SERVEUR BDD' : `NOUVEAU TYPE DE REQUÊTE : ${REQ[type].name.toUpperCase()}`, life: 4 };
+    }
+    S.inbound.push({ d: 0, age: 0, type });
     S.arrivedWindow.push(S.t);
   }
 
@@ -534,13 +567,15 @@ function step(dt) {
 
   // 3. Load balancer : vieillissement, expiration, envoi
   for (const q of S.lbBuffer) q.age += dt;
-  S.lbBuffer = S.lbBuffer.filter(q => (q.age < CFG.request.timeout) || (loseRequest(lb.c + 1, lb.r), false));
+  S.lbBuffer = S.lbBuffer.filter(q => (q.age < tmo(q)) || (loseRequest(lb.c + 1, lb.r), false));
   S.lbAcc = Math.min(S.lbAcc + lbRateN() * dt, 2);
   while (S.lbAcc >= 1 && S.lbBuffer.length) {
-    const i = pickServer();
-    if (i < 0) break;
+    // on cherche, parmi les premières requêtes en attente, une qui a un serveur compatible libre
+    let j = -1, i = -1;
+    for (let k = 0; k < Math.min(6, S.lbBuffer.length); k++) { i = pickServer(S.lbBuffer[k]); if (i >= 0) { j = k; break; } }
+    if (j < 0) break;
     S.lbAcc -= 1;
-    const q = S.lbBuffer.shift();
+    const q = S.lbBuffer.splice(j, 1)[0];
     q.d = 0; q.target = i;
     S.servers[i].incoming++;
     S.outbound.push(q);
@@ -569,7 +604,7 @@ function step(dt) {
     if (sv.crashed > 0 || sv.off || S.power.tripped) {
       if (sv.crashed > 0) sv.crashed -= dt;
       for (const q of sv.queue) q.age += dt;
-      sv.queue = sv.queue.filter(q => (q.age < CFG.request.timeout) || (loseRequest(x, y), false));
+      sv.queue = sv.queue.filter(q => (q.age < tmo(q)) || (loseRequest(x, y), false));
       return;
     }
     if (t >= CFG.heat.crash) {               // arrêt d'urgence
@@ -581,13 +616,14 @@ function step(dt) {
     }
     const speed = speedFactor(t);
     for (const q of sv.queue) q.age += dt;
-    sv.queue = sv.queue.filter(q => (q.age < CFG.request.timeout) || (loseRequest(x, y), false));
+    sv.queue = sv.queue.filter(q => (q.age < tmo(q)) || (loseRequest(x, y), false));
     while (sv.cores.length < coresN() && sv.queue.length) {
-      const q = sv.queue.shift(); q.left = processT(); sv.cores.push(q);
+      const q = sv.queue.shift(), K = kindOf(sv);
+      q.left = processT() * REQ[q.type || 'web'].w / (K.fast && K.fast.includes(q.type) ? 2 : 1); sv.cores.push(q);
     }
     for (const q of sv.cores) { q.left -= dt * speed * levelSpeed(sv); q.age += dt; }
     for (const q of sv.cores.filter(q => q.left <= 0)) {
-      const fast = q.age <= CFG.request.timeout / 2, g = gainPerReq() * (fast ? 1.5 : 1);
+      const fast = q.age <= tmo(q) / 2, g = gainPerReq() * REQ[q.type || 'web'].gain * (fast ? 1.5 : 1);
       S.money += g; S.stats.earned += g;
       S.processed++; sv.processed++;
       S.processedWindow.push(S.t);
@@ -629,7 +665,7 @@ let flash = 0;
 // Sprites dessinés dans Figma (fichier « SURCHAUFFE – Direction artistique »), exportés en SVG.
 // Coordonnées des sprites en pixels de design : 1 case = 64 px.
 const SPR = {};
-['serveur', 'loadbalancer', 'internet', 'emplacement', 'dalle', 'ventilateur', 'helice', 'tableau', 'onduleur', 'requete-malveillante', 'poussiere', 'parefeu', 'emplacement-parefeu', 'filtre', 'serveur-pro', 'serveur-elite'].forEach(n => {
+['serveur', 'loadbalancer', 'internet', 'emplacement', 'dalle', 'ventilateur', 'helice', 'tableau', 'onduleur', 'requete-malveillante', 'poussiere', 'parefeu', 'emplacement-parefeu', 'filtre', 'serveur-pro', 'serveur-elite', 'icone-bdd', 'icone-gpu'].forEach(n => {
   const img = new Image(); img.onload = () => { SPR[n] = img; floorCache = null; }; img.src = `assets/sprites/${n}.svg`;
 });
 const C = { cyan: '#00DCFF', violet: '#A07CFF', green: '#00FFAA', amber: '#FFB020', red: '#FF4D4D', blue: '#3BA0FF', edge: '#3B5088', bay: '#080D1C', dim: '#1B2648', cable: '#0E5468' };
@@ -685,7 +721,7 @@ function rr(x, y, w, h, r, color, glow) {
   ctx.beginPath(); ctx.roundRect(x, y, w, h, r); ctx.fill(); ctx.shadowBlur = 0;
 }
 const blink = () => (performance.now() / 150 | 0) % 2;
-const queueColor = q => !q ? null : (q.age > CFG.request.timeout * 0.7 ? (blink() ? C.red : '#7A1E2A') : C.blue);
+const queueColor = q => !q ? null : (q.age > tmo(q) * 0.7 ? (blink() ? C.red : '#7A1E2A') : REQ[q.type || 'web'].color);
 function sprite(name, c, r, w = 1, h = 1) { if (SPR[name]) ctx.drawImage(SPR[name], X(c), Y(r), w * cell, h * cell); }
 function selectRing(c, r, w, h) {
   ctx.strokeStyle = C.amber; ctx.lineWidth = 2.5; ctx.shadowColor = C.amber; ctx.shadowBlur = k(8); ctx.setLineDash([k(6), k(4)]);
@@ -771,7 +807,7 @@ function draw(dt) {
   // Load balancer
   sprite('loadbalancer', lb.c, lb.r, 2, 1);
   if (S.selected === 'lb') selectRing(lb.c, lb.r, 2, 1);
-  label(MODES[S.mode].id === 'rr' ? 'TOUR' : 'MIN', X(lb.c) + k(23), Y(lb.r) + k(19.5), C.violet, k(9));
+  label({ rr: 'TOUR', least: 'MIN', type: 'TYPE' }[MODES[S.mode].id], X(lb.c) + k(23), Y(lb.r) + k(19.5), C.violet, k(9));
   const nb = lbBufferN(), cw = 108 / nb;
   for (let i = 0; i < nb; i++) {
     const col = queueColor(S.lbBuffer[i]);
@@ -808,6 +844,7 @@ function draw(dt) {
     for (let j = 0; j < 5; j++) rr(X(u.c) + k(15.5 + j * 7), Y(u.r) + k(19), k(5.5), k(18), k(1.5), j < bars ? col : '#16213F', j < bars);
     if (S.selected === u) selectRing(u.c, u.r, 1, 1);
   }
+  if (S.slotSel != null) selectRing(SLOTS[S.slotSel].c, SLOTS[S.slotSel].r, 1, 1);
   if (S.build) {
     ctx.fillStyle = 'rgba(255,176,32,0.10)'; ctx.fillRect(X(S.build.c) + 2, Y(S.build.r) + 2, cell - 4, cell - 4);
     selectRing(S.build.c, S.build.r, 1, 1);
@@ -833,6 +870,7 @@ function draw(dt) {
       ctx.fillStyle = g; ctx.fillRect(X(c - 0.5), Y(SR - 0.5), cell * 2, cell * 2);
     }
     sprite((sv.level || 1) >= 5 ? 'serveur-elite' : (sv.level || 1) >= 3 ? 'serveur-pro' : 'serveur', c, SR);
+    if (sv.kind && sv.kind !== 'std') { const ic = SPR['icone-' + (sv.kind === 'db' ? 'bdd' : 'gpu')]; if (ic) ctx.drawImage(ic, X(c) + k(38), Y(SR) + k(8), k(18), k(18)); }
     if (S.selected === i) selectRing(c, SR, 1, 1);
     const nc = coresN(), cs = 24 / nc;
     for (let j = 0; j < nc; j++) {
@@ -869,12 +907,12 @@ function draw(dt) {
     rr(X(c) + k(4), Y(SR) + k(62), k(56), k(22), k(5), 'rgba(8,13,28,0.92)');
     rr(X(c) + k(9), Y(SR) + k(65), k(46), k(3), k(1.5), '#1B2648');
     if (load > 0) rr(X(c) + k(9), Y(SR) + k(65), k(46) * load, k(3), k(1.5), load >= 1 ? C.amber : C.green, true);
-    label(`S${i + 1}${(sv.level || 1) > 1 ? ' N' + sv.level : ''} · ${Math.round(t)}°`, X(c) + k(32), Y(SR) + k(76), tempColor(t), k(8.5), 1, t >= CFG.heat.slow1);
+    label(`S${i + 1}${sv.kind && sv.kind !== 'std' ? ' ' + kindOf(sv).name : ''}${(sv.level || 1) > 1 ? ' N' + sv.level : ''} · ${Math.round(t)}°`, X(c) + k(32), Y(SR) + k(76), tempColor(t), k(8.5), 1, t >= CFG.heat.slow1);
   });
 
   // Requêtes en mouvement
-  for (const q of S.inbound) dot(...pointAt(PATH_IN, q.d), C.blue);
-  for (const q of S.outbound) dot(...pointAt(PATHS_OUT[q.target], q.d), C.blue);
+  for (const q of S.inbound) dot(...pointAt(PATH_IN, q.d), REQ[q.type || 'web'].color);
+  for (const q of S.outbound) dot(...pointAt(PATHS_OUT[q.target], q.d), REQ[q.type || 'web'].color);
   for (const b of S.bad) {
     const [x, y] = badPos(b), sz = k(30), rot = performance.now() / 300 + b.wob;
     ctx.save(); ctx.translate(X(x), Y(y)); ctx.rotate(rot); ctx.shadowColor = C.red; ctx.shadowBlur = k(10);
@@ -934,6 +972,7 @@ function setInfo(text, actions = []) {
   actionMap = Object.fromEntries(actions.map((a, i) => [i, a.run]));
   if (key === actionsKey) return;
   actionsKey = key;
+  $('info-actions').classList.toggle('compact', actions.length >= 3);
   $('info-actions').innerHTML = actions.map((a, i) =>
     `<button data-i="${i}" class="${a.tone || ''}" ${a.disabled ? 'disabled' : ''}>${a.label}${a.sub ? `<small>${a.sub}</small>` : ''}</button>`).join('');
 }
@@ -953,8 +992,19 @@ function sell(list, item, price) {
   S.selected = null;
 }
 
+function slotPrice(i, kind) { return Math.round(CFG.slotPrices[i] * KINDS[kind].mult) || (kind === 'std' ? 0 : Math.round(300 * KINDS[kind].mult)); }
 function infoFor(sel) {
   const P = S.power;
+  if (S.slotSel != null) {
+    const i = S.slotSel, c = SLOTS[i].c, r = SLOTS[i].r;
+    const kinds = Object.keys(KINDS).filter(k => !KINDS[k].unlock || typeUnlocked(KINDS[k].unlock));
+    return [`EMPLACEMENT ${i + 1} — quel serveur ?\nStandard : tout sauf BDD\n${kinds.includes('gpu') ? 'BDD : bases de données · GPU : ×2 images/vidéo' : kinds.includes('db') ? 'BDD : bases de données + pages web' : 'D\'autres types arriveront avec tes clients'}`,
+      kinds.map(k => ({ label: KINDS[k].name.toUpperCase(), sub: `${fmtN(slotPrice(i, k))} $`, disabled: S.money < slotPrice(i, k), run: () => {
+        const p = slotPrice(i, k); if (!buy(p)) return;
+        S.servers[i] = Object.assign(newServer(), { kind: k }); S.slotSel = null; S.selected = i;
+        popups.push({ x: c + 0.5, y: r - 0.1, txt: `-${fmtN(p)} $`, life: 1, bad: true }); save();
+      } }))];
+  }
   if (S.build) {
     const { c, r } = S.build;
     return [`CASE LIBRE\nVentilo : refroidit 3×3\nOnduleur : courant de secours`, [
@@ -989,7 +1039,7 @@ function infoFor(sel) {
   if (typeof sel === 'number' && S.servers[sel]) {
     const sv = S.servers[sel], t = tempAt(SLOTS[sel].c, SLOTS[sel].r), f = speedFactor(t);
     const state = sv.off ? 'ÉTEINT' : P.tripped ? 'HORS TENSION' : sv.crashed > 0 ? `ARRÊT D'URGENCE (${Math.ceil(sv.crashed)} s)` : f < 1 ? `RALENTI ×${f}` : 'OK';
-    return [`SERVEUR ${sel + 1} · niv. ${sv.level || 1} — ${Math.round(t)} °C\n${state} · vitesse ×${levelSpeed(sv).toFixed(2).replace('.', ',')}\nFile ${sv.queue.length}/${queueN()} · ${fmtW(serverWatts(sv))}`,
+    return [`SRV ${sel + 1} ${kindOf(sv).name} · niv. ${sv.level || 1} — ${Math.round(t)} °C\n${state} · vitesse ×${levelSpeed(sv).toFixed(2).replace('.', ',')}\nFile ${sv.queue.length}/${queueN()} · ${fmtW(serverWatts(sv))}`,
       [(sv.level || 1) < CFG.serverLevel.max ? { label: `NIVEAU ${(sv.level || 1) + 1}`, sub: `${fmtN(levelCost(sv))} $`, disabled: S.money < levelCost(sv),
          run: () => { const p = levelCost(sv); if (buy(p)) { sv.level = (sv.level || 1) + 1; popups.push({ x: SLOTS[sel].c + 0.5, y: SLOTS[sel].r - 0.1, txt: `NIVEAU ${sv.level} !`, life: 1.2 }); save(); } } } : null,
        { label: sv.off ? 'ALLUMER' : 'ÉTEINDRE', tone: sv.off ? '' : 'ghost', run: () => {
@@ -1045,7 +1095,7 @@ canvas.addEventListener('pointerdown', e => {
   const rc = canvas.getBoundingClientRect();
   const px = e.clientX - rc.left, py = e.clientY - rc.top;
   const c = Math.floor((px - offX) / cell), r = Math.floor((py - offY) / cell);
-  S.build = null;
+  S.build = null; S.slotSel = null;
   if (c < 0 || r < 0 || c >= CFG.cols || r >= ROWS()) { S.selected = null; return; }
   if (r === panel.r && c >= panel.c && c < panel.c + panel.w) { S.selected = 'panel'; return; }
   if (r === firewall.r && c >= firewall.c && c < firewall.c + firewall.w) { S.selected = 'firewall'; return; }
@@ -1055,14 +1105,7 @@ canvas.addEventListener('pointerdown', e => {
   }
   const i = SLOTS.findIndex(sl => sl.c === c && sl.r === r && (sl.r < 9 || S.expanded));
   if (i >= 0) {
-    if (!S.servers[i]) {
-      S.selected = null;
-      if (buy(CFG.slotPrices[i])) {
-        S.servers[i] = newServer(); S.selected = i;
-        popups.push({ x: c + 0.5, y: r - 0.1, txt: `-${CFG.slotPrices[i]} $`, life: 1, bad: true });
-      }
-      return;
-    }
+    if (!S.servers[i]) { S.selected = null; S.slotSel = i; return; }   // choix du type de serveur dans le panneau
     S.selected = i; return;
   }
   const f = fanAt(c, r);
@@ -1220,7 +1263,7 @@ function serialize() {
     v: 1, savedAt: Date.now(), t: S.t, money: S.money, users: S.users, rep: S.rep, mode: S.mode, upg: S.upg,
     processed: S.processed, lost: S.lost, stats: S.stats, nextEvent: S.nextEvent, firewall: S.firewall,
     viral: S.viral, heatwave: S.heatwave, expanded: S.expanded, goalsDone: S.goalsDone, contract: S.contract, nextContract: S.nextContract, hist: S.hist, tuto: S.tuto,
-    servers: S.servers.map(sv => sv && { off: sv.off, processed: sv.processed, crashed: sv.crashed, level: sv.level || 1 }),
+    servers: S.servers.map(sv => sv && { off: sv.off, processed: sv.processed, crashed: sv.crashed, level: sv.level || 1, kind: sv.kind || 'std' }), typesSeen: S.typesSeen || [],
     fans: S.fans.map(f => ({ c: f.c, r: f.r, speed: f.speed, filter: !!f.filter, blocked: !!f.blocked, paid: f.paid })),
     upses: S.upses.map(u => ({ c: u.c, r: u.r, charge: u.charge, paid: u.paid })),
     power: { cap: S.power.cap, upgrades: S.power.upgrades, tripped: S.power.tripped, autoClear: !!S.power.autoClear, outage: S.power.outage },
@@ -1234,7 +1277,7 @@ function load() {
   newGame();
   Object.assign(S, { t: d.t, money: d.money, users: d.users, rep: d.rep, mode: d.mode, upg: d.upg || {}, processed: d.processed, lost: d.lost,
     stats: { ...S.stats, ...d.stats }, nextEvent: d.nextEvent, firewall: d.firewall, viral: d.viral || 0, heatwave: d.heatwave || 0,
-    expanded: !!d.expanded, goalsDone: d.goalsDone || [], contract: d.contract || null, nextContract: d.nextContract || CONTRACT.first, hist: d.hist || [], tuto: d.tuto == null ? 99 : d.tuto });
+    expanded: !!d.expanded, goalsDone: d.goalsDone || [], contract: d.contract || null, nextContract: d.nextContract || CONTRACT.first, hist: d.hist || [], tuto: d.tuto == null ? 99 : d.tuto, typesSeen: d.typesSeen || [] });
   S.servers = d.servers.map(x => x && Object.assign(newServer(), x));
   while (S.servers.length < SLOTS.length) S.servers.push(null);
   S.fans = d.fans.map(f => ({ kind: 'fan', angle: 0, ...f }));
