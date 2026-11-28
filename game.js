@@ -34,7 +34,8 @@ let S;
 const PATH_IN = [[3, 1], [3, 3]];
 function pathToSlot(i) {
   const x = SLOT_COLS[i] + 0.5, sx = 2.6 + i * 0.27; // chaque sortie du LB est décalée
-  return [[sx, 4], [sx, 5.5], [x, 5.5], [x, SLOT_ROW]];
+  const y = (i === 0 || i === 3) ? 5.3 : 5.7; // deux niveaux : les câbles ne se croisent pas
+  return [[sx, 4], [sx, y], [x, y], [x, SLOT_ROW]];
 }
 const PATHS_OUT = SLOT_COLS.map((_, i) => pathToSlot(i));
 const len = p => { let L = 0; for (let i = 1; i < p.length; i++) L += Math.hypot(p[i][0] - p[i-1][0], p[i][1] - p[i-1][1]); return L; };
@@ -171,90 +172,138 @@ function loseRequest(x, y) {
 const popups = [];
 let flash = 0;
 
+// Sprites dessinés dans Figma (fichier « SURCHAUFFE – Direction artistique »), exportés en SVG.
+// Coordonnées des sprites en pixels de design : 1 case = 64 px.
+const SPR = {};
+['serveur', 'loadbalancer', 'internet', 'emplacement', 'dalle'].forEach(n => {
+  const img = new Image(); img.onload = () => { SPR[n] = img; floorCache = null; }; img.src = `assets/sprites/${n}.svg`;
+});
+const C = { cyan: '#00DCFF', violet: '#A07CFF', green: '#00FFAA', amber: '#FFB020', red: '#FF4D4D', blue: '#3BA0FF', edge: '#3B5088', bay: '#080D1C', dim: '#1B2648', cable: '#0E5468' };
+const FONT = '"JetBrains Mono", "Courier New", monospace';
+let floorCache = null;
+
 function resize() {
   const r = canvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
   canvas.width = r.width * dpr; canvas.height = r.height * dpr;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   cell = Math.floor(Math.min(r.width / CFG.cols, r.height / CFG.rows));
-  offX = (r.width - cell * CFG.cols) / 2; offY = (r.height - cell * CFG.rows) / 2;
+  offX = Math.round((r.width - cell * CFG.cols) / 2); offY = Math.round((r.height - cell * CFG.rows) / 2);
+  floorCache = null;
 }
 const X = c => offX + c * cell, Y = r => offY + r * cell;
+const k = px => px * cell / 64;                 // pixels de design -> pixels écran
 
-function drawPath(p, color) {
-  ctx.strokeStyle = color; ctx.lineWidth = Math.max(3, cell * 0.08); ctx.lineJoin = 'round';
+// Sol en dalles (pré-rendu une seule fois)
+function drawFloor() {
+  if (!SPR.dalle) return;
+  const r = canvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  if (!floorCache) {
+    floorCache = document.createElement('canvas');
+    floorCache.width = r.width * dpr; floorCache.height = r.height * dpr;
+    const f = floorCache.getContext('2d');
+    const x0 = offX - Math.ceil(offX / cell) * cell, y0 = offY - Math.ceil(offY / cell) * cell;
+    for (let x = x0; x < r.width; x += cell) for (let y = y0; y < r.height; y += cell) f.drawImage(SPR.dalle, x * dpr, y * dpr, cell * dpr, cell * dpr);
+    // vignette : les bords de la salle plus sombres
+    const W = floorCache.width, H = floorCache.height;
+    const g = f.createRadialGradient(W / 2, H / 2, W * 0.25, W / 2, H / 2, H * 0.62);
+    g.addColorStop(0, 'rgba(5,7,15,0)'); g.addColorStop(1, 'rgba(5,7,15,0.7)');
+    f.fillStyle = g; f.fillRect(0, 0, W, H);
+  }
+  ctx.drawImage(floorCache, 0, 0, r.width, r.height);
+}
+
+function drawPath(p, color, active) {
+  ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+  ctx.strokeStyle = '#05070F'; ctx.lineWidth = k(7);
   ctx.beginPath(); p.forEach(([x, y], i) => i ? ctx.lineTo(X(x), Y(y)) : ctx.moveTo(X(x), Y(y))); ctx.stroke();
+  ctx.strokeStyle = active ? color : C.dim; ctx.lineWidth = k(3);
+  ctx.stroke();
 }
 function dot(x, y, color) {
-  ctx.fillStyle = color; ctx.shadowColor = color; ctx.shadowBlur = 8;
-  ctx.beginPath(); ctx.arc(X(x), Y(y), cell * 0.1, 0, Math.PI * 2); ctx.fill(); ctx.shadowBlur = 0;
+  ctx.fillStyle = color; ctx.shadowColor = color; ctx.shadowBlur = k(12);
+  ctx.beginPath(); ctx.arc(X(x), Y(y), k(5), 0, Math.PI * 2); ctx.fill();
+  ctx.shadowBlur = 0; ctx.fillStyle = '#E6F4FF';
+  ctx.beginPath(); ctx.arc(X(x), Y(y), k(2), 0, Math.PI * 2); ctx.fill();
+}
+function rr(x, y, w, h, r, color, glow) {
+  ctx.fillStyle = color;
+  if (glow) { ctx.shadowColor = color; ctx.shadowBlur = k(6); }
+  ctx.beginPath(); ctx.roundRect(x, y, w, h, r); ctx.fill(); ctx.shadowBlur = 0;
 }
 const blink = () => (performance.now() / 150 | 0) % 2;
+const queueColor = q => !q ? null : (q.age > CFG.request.timeout * 0.7 ? (blink() ? C.red : '#7A1E2A') : C.blue);
+function sprite(name, c, r, w = 1, h = 1) { if (SPR[name]) ctx.drawImage(SPR[name], X(c), Y(r), w * cell, h * cell); }
+function selectRing(c, r, w, h) {
+  ctx.strokeStyle = '#FFFFFF'; ctx.lineWidth = 2; ctx.setLineDash([k(6), k(4)]);
+  ctx.lineDashOffset = -performance.now() / 40;
+  ctx.beginPath(); ctx.roundRect(X(c) - 3, Y(r) - 1, w * cell + 6, h * cell + 6, k(10)); ctx.stroke(); ctx.setLineDash([]);
+}
 
 function draw(dt) {
   const r = canvas.getBoundingClientRect();
-  ctx.clearRect(0, 0, r.width, r.height);
+  ctx.fillStyle = '#0B1020'; ctx.fillRect(0, 0, r.width, r.height);
+  drawFloor();
 
-  // Grille
-  ctx.strokeStyle = '#16203D'; ctx.lineWidth = 1;
-  for (let c = 0; c <= CFG.cols; c++) { ctx.beginPath(); ctx.moveTo(X(c), Y(0)); ctx.lineTo(X(c), Y(CFG.rows)); ctx.stroke(); }
-  for (let rr = 0; rr <= CFG.rows; rr++) { ctx.beginPath(); ctx.moveTo(X(0), Y(rr)); ctx.lineTo(X(CFG.cols), Y(rr)); ctx.stroke(); }
-
-  // Câbles
-  drawPath(PATH_IN, '#0E6F86');
-  PATHS_OUT.forEach((p, i) => { if (S.servers[i]) drawPath(p, '#0E6F86'); });
+  // Câbles (sous les modules)
+  drawPath(PATH_IN, C.cable, true);
+  PATHS_OUT.forEach((p, i) => drawPath(p, C.cable, !!S.servers[i]));
 
   // Internet
-  box(internet.c, internet.r, internet.w, 1, '#13204A', '#00DCFF');
-  label('INTERNET', X(internet.c + internet.w / 2), Y(internet.r + 0.55), '#00DCFF', cell * 0.26);
+  sprite('internet', internet.c, internet.r, 2, 1);
+  label('INTERNET', X(internet.c) + k(80), Y(internet.r) + k(24), C.cyan, k(11));
+  label(`${currentRate().toFixed(1)} req/s`, X(internet.c) + k(80), Y(internet.r) + k(38), '#6C82B0', k(8), 1, false);
 
   // Load balancer
-  box(lb.c, lb.r, lb.w, 1, '#1D1A40', S.selected === 'lb' ? '#FFFFFF' : '#A07CFF');
-  label('LOAD BAL.', X(lb.c + 1), Y(lb.r + 0.3), '#A07CFF', cell * 0.2);
-  label(MODES[S.mode].name, X(lb.c + 1), Y(lb.r + 0.55), '#7C6AC0', cell * 0.15);
+  sprite('loadbalancer', lb.c, lb.r, 2, 1);
+  if (S.selected === 'lb') selectRing(lb.c, lb.r, 2, 1);
+  label(MODES[S.mode].id === 'rr' ? 'TOUR' : 'MIN', X(lb.c) + k(23), Y(lb.r) + k(19.5), C.violet, k(9));
   for (let i = 0; i < CFG.lb.buffer; i++) {
-    const q = S.lbBuffer[i];
-    ctx.fillStyle = !q ? '#141C33' : (q.age > CFG.request.timeout * 0.7 && blink() ? '#FF3B3B' : '#3BA0FF');
-    ctx.fillRect(X(lb.c) + cell * (0.15 + i * 0.172), Y(lb.r) + cell * 0.74, cell * 0.13, cell * 0.12);
+    const col = queueColor(S.lbBuffer[i]);
+    rr(X(lb.c) + k(11 + i * 10.8), Y(lb.r) + k(47), k(8), k(7), k(1.5), col || '#111A33', !!col);
   }
 
-  // Cases serveurs
+  // Serveurs / emplacements
   SLOT_COLS.forEach((c, i) => {
     const sv = S.servers[i];
     if (!sv) {
-      ctx.setLineDash([4, 4]); box(c, SLOT_ROW, 1, 1, '#0D1328', S.selected === i ? '#FFFFFF' : '#2A3A66'); ctx.setLineDash([]);
+      sprite('emplacement', c, SLOT_ROW);
       const ok = S.money >= CFG.server.price;
-      label('+', X(c + 0.5), Y(SLOT_ROW + 0.4), ok ? '#00FFAA' : '#3A4A70', cell * 0.4);
-      label(`${CFG.server.price} $`, X(c + 0.5), Y(SLOT_ROW + 0.78), ok ? '#00FFAA' : '#3A4A70', cell * 0.18);
+      label('+', X(c) + k(32), Y(SLOT_ROW) + k(27), ok ? C.green : C.edge, k(22));
+      label(`${CFG.server.price} $`, X(c) + k(32), Y(SLOT_ROW) + k(46), ok ? C.green : C.edge, k(9));
       return;
     }
+    sprite('serveur', c, SLOT_ROW);
+    if (S.selected === i) selectRing(c, SLOT_ROW, 1, 1);
+    for (let j = 0; j < CFG.server.cores; j++) {
+      const on = j < sv.cores.length;
+      rr(X(c) + k(12 + j * 12), Y(SLOT_ROW) + k(13), k(8), k(6), k(1.5), on ? C.green : '#16213F', on);
+    }
+    for (let j = 0; j < CFG.server.queue; j++) {
+      const col = queueColor(sv.queue[j]);
+      rr(X(c) + k(11.5 + (j % 3) * 14.5), Y(SLOT_ROW) + k(30.5 + (j / 3 | 0) * 11), k(12), k(8), k(2), col || '#111A33', !!col);
+    }
     const load = sv.cores.length / CFG.server.cores;
-    box(c, SLOT_ROW, 1, 1, '#1A2440', S.selected === i ? '#FFFFFF' : '#5C7AB8');
-    for (let k = 0; k < CFG.server.cores; k++) {
-      ctx.fillStyle = k < sv.cores.length ? '#00FFAA' : '#203050';
-      ctx.fillRect(X(c) + cell * (0.15 + k * 0.2), Y(SLOT_ROW) + cell * 0.15, cell * 0.12, cell * 0.12);
-    }
-    for (let k = 0; k < CFG.server.queue; k++) {
-      const q = sv.queue[k];
-      ctx.fillStyle = !q ? '#141C33' : (q.age > CFG.request.timeout * 0.7 && blink() ? '#FF3B3B' : '#3BA0FF');
-      ctx.fillRect(X(c) + cell * (0.12 + (k % 3) * 0.27), Y(SLOT_ROW) + cell * (0.5 + (k / 3 | 0) * 0.22), cell * 0.2, cell * 0.15);
-    }
-    ctx.fillStyle = '#141C33'; ctx.fillRect(X(c), Y(SLOT_ROW + 1.02), cell, 4);
-    ctx.fillStyle = load >= 1 ? '#FFB020' : '#00FFAA'; ctx.fillRect(X(c), Y(SLOT_ROW + 1.02), cell * load, 4);
-    label(`SRV ${i + 1}`, X(c + 0.5), Y(SLOT_ROW + 1.3), '#5C7AB8', cell * 0.18);
+    rr(X(c) + k(8), Y(SLOT_ROW) + k(66), k(48), k(3), k(1.5), '#111A33');
+    if (load > 0) rr(X(c) + k(8), Y(SLOT_ROW) + k(66), k(48) * load, k(3), k(1.5), load >= 1 ? C.amber : C.green, true);
+    label(`SRV-${i + 1}`, X(c) + k(32), Y(SLOT_ROW) + k(78), '#6C82B0', k(9), 1, false);
   });
 
   // Requêtes en mouvement
-  for (const q of S.inbound) dot(...pointAt(PATH_IN, q.d), '#3BA0FF');
-  for (const q of S.outbound) dot(...pointAt(PATHS_OUT[q.target], q.d), '#3BA0FF');
+  for (const q of S.inbound) dot(...pointAt(PATH_IN, q.d), C.blue);
+  for (const q of S.outbound) dot(...pointAt(PATHS_OUT[q.target], q.d), C.blue);
 
   // Popups
-  for (const p of popups) { p.life -= dt; p.y -= dt * 0.8; label(p.txt, X(p.x), Y(p.y), p.bad ? '#FF5050' : '#00FFAA', cell * 0.22, Math.max(0, p.life)); }
+  for (const p of popups) { p.life -= dt; p.y -= dt * 0.8; label(p.txt, X(p.x), Y(p.y), p.bad ? C.red : C.green, k(12), Math.max(0, Math.min(1, p.life * 2))); }
   for (let i = popups.length - 1; i >= 0; i--) if (popups[i].life <= 0) popups.splice(i, 1);
 
-  if (flash > 0) { flash -= dt; ctx.fillStyle = `rgba(255,40,40,${flash * 0.5})`; ctx.fillRect(0, 0, r.width, r.height); }
+  if (flash > 0) {
+    flash -= dt;
+    const g = ctx.createRadialGradient(r.width / 2, r.height / 2, r.width * 0.3, r.width / 2, r.height / 2, r.height * 0.7);
+    g.addColorStop(0, 'rgba(255,40,60,0)'); g.addColorStop(1, `rgba(255,40,60,${flash * 1.4})`);
+    ctx.fillStyle = g; ctx.fillRect(0, 0, r.width, r.height);
+  }
 }
-function box(c, r, w, h, fill, stroke) { ctx.fillStyle = fill; ctx.fillRect(X(c) + 2, Y(r) + 2, w * cell - 4, h * cell - 4); ctx.strokeStyle = stroke; ctx.lineWidth = 2; ctx.strokeRect(X(c) + 2, Y(r) + 2, w * cell - 4, h * cell - 4); }
-function label(t, x, y, color, size, alpha = 1) { ctx.globalAlpha = alpha; ctx.fillStyle = color; ctx.font = `bold ${Math.round(size)}px "Courier New", monospace`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(t, x, y); ctx.globalAlpha = 1; }
+function label(t, x, y, color, size, alpha = 1, bold = true) { ctx.globalAlpha = alpha; ctx.fillStyle = color; ctx.font = `${bold ? 700 : 500} ${Math.round(size)}px ${FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(t, x, y); ctx.globalAlpha = 1; }
 
 // ---------- HUD ----------
 const $ = id => document.getElementById(id);

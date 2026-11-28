@@ -19,3 +19,10 @@ Settings → Pages → Source : *Deploy from a branch* → `main` / `(root)` →
 
 Tous les réglages d'équilibrage sont en haut de `game.js` (objet `CFG`).
 À chaque mise à jour, change `VERSION` dans `sw.js`.
+
+## Direction artistique
+- Source des visuels : fichier Figma **SURCHAUFFE – Direction artistique** — https://www.figma.com/design/o8eeseZG7nadWgic7zg3e3
+  - Variables de couleur `Surchauffe / Couleurs` (mêmes noms que les variables CSS de `style.css`)
+  - Composants `Sprite/…` exportés en SVG dans `assets/sprites/` (1 case = 64 px)
+- Règle : tout nouveau visuel est d'abord dessiné dans Figma, puis exporté ; le code ne dessine que les éléments dynamiques (LED, files, requêtes, textes).
+- Police : JetBrains Mono.
