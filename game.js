@@ -453,7 +453,9 @@ function startEvent(e) {
 function stepEvents(dt) {
   const E = CFG.events;
   // tirage du prochain événement parmi ceux débloqués, annoncé 5 s avant
-  if (!S.pending && S.t >= S.nextEvent - CFG.eventWarn) {
+  // hors ligne : aucun événement (pic viral, DDoS, canicule, coupure, poussière) — on repousse simplement le prochain
+  if (catchup) { S.pending = null; if (S.nextEvent < S.t + 60) S.nextEvent = S.t + 60; }
+  else if (!S.pending && S.t >= S.nextEvent - CFG.eventWarn) {
     const pool = E.pool.filter(e => S.users >= e.users && (e.type !== 'fan' || S.fans.length));
     const e = pool[Math.floor(Math.random() * pool.length)];
     S.pending = { ...e, at: S.nextEvent };
@@ -1673,6 +1675,9 @@ function load() {
 let catchup = null;
 function startCatchup(seconds) {
   if (seconds < 5) return;
+  // les événements en cours s'arrêtent : l'absence se passe au calme
+  S.viral = 0; S.heatwave = 0; S.ddos = null; S.bad = []; S.pending = null;
+  if (S.power.outage > 0) { S.power.outage = 0; if (S.power.tripped && S.power.autoClear) { S.power.tripped = false; S.power.autoClear = false; } }
   const before = { money: S.money, users: S.users, processed: S.processed, lost: S.lost, rep: S.rep, stats: { ...S.stats } };
   catchup = { total: seconds, done: 0, before, log: [], lastBanner: S.banner };
   popups.push = () => 0;                 // aucune animation à préparer pour des heures déjà passées
