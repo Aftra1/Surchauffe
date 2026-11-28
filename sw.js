@@ -1,6 +1,6 @@
 // Service worker : permet de jouer hors ligne.
 // Change VERSION à chaque mise à jour pour forcer le téléphone à recharger les fichiers.
-const VERSION = 'surchauffe-v1';
+const VERSION = 'surchauffe-v2';
 const FILES = ['./', 'index.html', 'style.css', 'game.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', e => {
