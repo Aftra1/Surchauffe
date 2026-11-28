@@ -106,6 +106,7 @@ const GOALS = [
   { id: 'c5000',  txt: 'Atteindre 5 000 clients',           cur: () => S.users,        goal: 5000,    reward: 80000 },
   { id: 'req1m',  txt: 'Traiter 1 million de requêtes',     cur: () => S.processed,    goal: 1e6,     reward: 250000 },
 ];
+function sfx() {}
 let goalAcc = 0;
 function checkGoals(dt) {
   if ((goalAcc += dt) < 1) return; goalAcc = 0;
@@ -121,6 +122,41 @@ function expandRoom() {
   S.banner = { txt: 'SALLE AGRANDIE : 4 NOUVEAUX EMPLACEMENTS EN BAS', life: 3.5 };
   save();
 }
+
+// ---------- Contrats clients ----------
+const CONTRACT = { first: 240, every: [180, 300], offerTime: 120, minUsers: 50, graceBad: 15 };
+const CLIENT_NAMES = ['ShopMax', 'StreamFlix', 'BanqueÉclair', 'GameHub', 'InfoDirect', 'MétéoPlus', 'PixelStudio', 'LivrExpress', 'MusiCloud', 'SantéConnect'];
+function stepContracts(dt) {
+  const K = S.contract;
+  if (!K && S.t >= S.nextContract && S.users >= CONTRACT.minUsers) {
+    const extra = Math.round(Math.max(20, S.users * (0.25 + Math.random() * 0.2)));
+    const minSat = [80, 85, 90][Math.floor(Math.random() * 3)], dur = 360 + Math.round(Math.random() * 4) * 60;
+    S.contract = { state: 'offer', name: CLIENT_NAMES[Math.floor(Math.random() * CLIENT_NAMES.length)], extra, minSat, dur, left: dur,
+                   reward: Math.round(extra * dur / 60 * 3 * (1 + (minSat - 80) / 20)), expire: CONTRACT.offerTime, bad: 0 };
+    S.banner = { txt: `NOUVEAU CONTRAT : ${S.contract.name} (voir le menu)`, life: 3.5 };
+    sfx('offer');
+    return;
+  }
+  if (!K) return;
+  if (K.state === 'offer' && (K.expire -= dt) <= 0) { S.contract = null; S.nextContract = S.t + rand(CONTRACT.every); return; }
+  if (K.state !== 'active') return;
+  K.left -= dt;
+  K.bad = S.rep < K.minSat ? K.bad + dt : 0;
+  if (K.bad >= CONTRACT.graceBad) {                    // contrat rompu
+    S.users = Math.max(CFG.users.min, S.users - K.extra * 0.5);
+    S.banner = { txt: `CONTRAT ROMPU : ${K.name} PART (−${fmtN(K.extra * 0.5)} clients)`, life: 4, bad: true }; sfx('alarm');
+    S.stats.contractsFailed = (S.stats.contractsFailed || 0) + 1;
+    S.contract = null; S.nextContract = S.t + rand(CONTRACT.every); return;
+  }
+  if (K.left <= 0) {                                    // contrat réussi
+    S.money += K.reward; S.stats.earned += K.reward; S.users += K.extra * 0.5;
+    S.banner = { txt: `CONTRAT RÉUSSI : +${fmtN(K.reward)} $ ET +${fmtN(K.extra * 0.5)} CLIENTS`, life: 4 }; sfx('goal');
+    S.stats.contractsDone = (S.stats.contractsDone || 0) + 1;
+    S.contract = null; S.nextContract = S.t + rand(CONTRACT.every);
+  }
+}
+const rand = ([a, b]) => a + Math.random() * (b - a);
+const contractUsers = () => (S.contract && S.contract.state === 'active' ? S.contract.extra : 0);
 
 const subPrice = () => Math.round(CFG.power.upgradePrice * Math.pow(CFG.power.upgradeGrowth, S.power.upgrades));
 
@@ -189,7 +225,7 @@ function newGame() {
     banner: null,
     upg: {},
     stats: { crashes: 0, trips: 0, maxTemp: CFG.heat.ambient, earned: 0, bills: 0, ddosBlocked: 0, ddosTotal: 0, maxUsers: CFG.users.start },
-    nextEvent: CFG.events.first, pending: null,   // prochain événement (temps) · événement annoncé {type, at}
+    nextEvent: CFG.events.first, pending: null, contract: null, nextContract: CONTRACT.first,   // prochain événement (temps) · événement annoncé {type, at}
     viral: 0, heatwave: 0,
     bad: [], ddos: null,
     firewall: 0, fwFlash: 0,
@@ -204,7 +240,7 @@ const hourOfDay = () => (8 + S.t / CFG.dayLength * 24) % 24;    // on commence �
 const dayNumber = () => 1 + Math.floor((8 + S.t / CFG.dayLength * 24) / 24);
 // Le trafic suit la journée : creux vers 5 h, pic vers 21 h
 const dayMult = () => 0.6 + 0.6 * (0.5 + 0.5 * Math.cos(2 * Math.PI * (hourOfDay() - 21) / 24));
-function currentRate() { return S.users / CFG.users.perReq * dayMult(); }
+function currentRate() { return (S.users + contractUsers()) / CFG.users.perReq * dayMult(); }
 const effectiveRate = () => currentRate() * (S.viral > 0 ? CFG.viralMult : 1);
 
 // ---------- Événements ----------
@@ -534,6 +570,7 @@ function step(dt) {
 
   if (S.users > S.stats.maxUsers) S.stats.maxUsers = S.users;
   checkGoals(dt);
+  stepContracts(dt);
 }
 
 function loseRequest(x, y) {
@@ -940,7 +977,7 @@ function updateHud() {
   $('hud-sat').style.color = S.rep < 50 ? '#FF5050' : S.rep < 75 ? '#FFB020' : '#00FFAA';
   if (menuOpen) renderMenu();
   const canBuy = (!S.expanded && S.money >= CFG.roomPrice) || UPGRADES.some(u => lvl(u.id) < u.max && S.money >= upgCost(u));
-  $('btn-menu').classList.toggle('badge', canBuy);
+  $('btn-menu').classList.toggle('badge', canBuy || (S.contract && S.contract.state === 'offer'));
   $('hud-money').textContent = `${S.money < 0 ? '−' : ''}${fmtN(Math.abs(S.money))} $`;
   $('hud-money').style.color = S.money < 0 ? '#FF4D4D' : '';
   const a = S.arrivedWindow.length / 3, p = S.processedWindow.length / 3;
@@ -1022,6 +1059,21 @@ function renderMenu() {
       return `<div class="goal"><div class="goal-top"><b>${g.txt}</b><span>+${fmtN(g.reward)} $</span></div><div class="bar"><div style="width:${pct.toFixed(1)}%"></div></div>` +
         `<small>${fmtN(Math.min(g.cur(), g.goal))} / ${fmtN(g.goal)}</small></div>`;
     }).join('') + (open.length ? '' : '<p class="opt">Tous les objectifs sont atteints. Bravo !</p>');
+  } else if (menuTab === 'contracts') {
+    const K = S.contract;
+    if (!K) html = `<p class="opt">Aucune offre pour l'instant.<br>Les gros clients proposent des contrats quand tu as au moins ${CONTRACT.minUsers} clients.` +
+      `<br><br>Contrats réussis : ${S.stats.contractsDone || 0} · rompus : ${S.stats.contractsFailed || 0}</p>`;
+    else {
+      const info = `<div class="goal-top"><b>${K.name}</b><span>+${fmtN(K.reward)} $</span></div>` +
+        `<small>+${fmtN(K.extra)} clients pendant ${Math.round(K.dur / 60)} min · satisfaction ≥ ${K.minSat} %<br>Si tu tiens : la prime + la moitié de ses clients restent.<br>Si la satisfaction reste sous ${K.minSat} % plus de ${CONTRACT.graceBad} s : rompu, tu perds ${fmtN(K.extra * 0.5)} clients.</small>`;
+      if (K.state === 'offer') html = `<div class="goal contract">${info}<p class="opt">Offre valable encore ${Math.ceil(K.expire)} s</p>` +
+        `<div class="row2"><button data-k="yes">ACCEPTER</button><button data-k="no" class="ghost">REFUSER</button></div></div>`;
+      else {
+        const pct = 100 - K.left / K.dur * 100;
+        html = `<div class="goal contract">${info}<div class="bar"><div style="width:${pct.toFixed(1)}%"></div></div>` +
+          `<small>Reste ${fmtDur(K.left)} · satisfaction actuelle ${Math.round(S.rep)} %${K.bad > 0 ? ` · <b class="warn">sous le seuil depuis ${Math.ceil(K.bad)} s !</b>` : ''}</small></div>`;
+      }
+    }
   } else if (menuTab === 'stats') {
     const st = S.stats, rows = [
       ['Jour', dayNumber()], ['Objectifs', `${S.goalsDone.length}/${GOALS.length}`], ['Clients', fmtN(S.users)], ['Record de clients', fmtN(st.maxUsers)],
@@ -1044,6 +1096,11 @@ $('menu-tabs').addEventListener('click', e => { const b = e.target.closest('butt
 $('menu-body').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b || b.disabled) return;
   if (b.dataset.room) expandRoom();
+  if (b.dataset.k && S.contract && S.contract.state === 'offer') {
+    if (b.dataset.k === 'yes') { S.contract.state = 'active'; S.banner = { txt: `CONTRAT SIGNÉ AVEC ${S.contract.name.toUpperCase()}`, life: 3 }; }
+    else { S.contract = null; S.nextContract = S.t + rand(CONTRACT.every); }
+    save();
+  }
   if (b.dataset.upg) {
     const u = UPGRADES.find(x => x.id === b.dataset.upg), cost = upgCost(u);
     if (lvl(u.id) < u.max && buy(cost)) { S.upg[u.id] = lvl(u.id) + 1; S.banner = { txt: `${u.name.toUpperCase()} → NIVEAU ${S.upg[u.id]}`, life: 2 }; save(); }
@@ -1061,7 +1118,7 @@ function serialize() {
   return {
     v: 1, savedAt: Date.now(), t: S.t, money: S.money, users: S.users, rep: S.rep, mode: S.mode, upg: S.upg,
     processed: S.processed, lost: S.lost, stats: S.stats, nextEvent: S.nextEvent, firewall: S.firewall,
-    viral: S.viral, heatwave: S.heatwave, expanded: S.expanded, goalsDone: S.goalsDone,
+    viral: S.viral, heatwave: S.heatwave, expanded: S.expanded, goalsDone: S.goalsDone, contract: S.contract, nextContract: S.nextContract,
     servers: S.servers.map(sv => sv && { off: sv.off, processed: sv.processed, crashed: sv.crashed, level: sv.level || 1 }),
     fans: S.fans.map(f => ({ c: f.c, r: f.r, speed: f.speed, filter: !!f.filter, blocked: !!f.blocked, paid: f.paid })),
     upses: S.upses.map(u => ({ c: u.c, r: u.r, charge: u.charge, paid: u.paid })),
@@ -1076,7 +1133,7 @@ function load() {
   newGame();
   Object.assign(S, { t: d.t, money: d.money, users: d.users, rep: d.rep, mode: d.mode, upg: d.upg || {}, processed: d.processed, lost: d.lost,
     stats: { ...S.stats, ...d.stats }, nextEvent: d.nextEvent, firewall: d.firewall, viral: d.viral || 0, heatwave: d.heatwave || 0,
-    expanded: !!d.expanded, goalsDone: d.goalsDone || [] });
+    expanded: !!d.expanded, goalsDone: d.goalsDone || [], contract: d.contract || null, nextContract: d.nextContract || CONTRACT.first });
   S.servers = d.servers.map(x => x && Object.assign(newServer(), x));
   while (S.servers.length < SLOTS.length) S.servers.push(null);
   S.fans = d.fans.map(f => ({ kind: 'fan', angle: 0, ...f }));
