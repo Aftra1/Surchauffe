@@ -58,7 +58,8 @@ const CFG = {
   eventWarn: 5,
   viralMult: 2,
   heatwave: 8,                 // °C ajoutés à la salle pendant la canicule
-  ddos: { speed: 1.6, hit: 0.5, leakRep: 2, leakMoney: 5, leakHeat: 4 }, // vitesse (cases/s), zone de tape (cases), pénalités
+  ddos: { speed: 1.6, leakLoss: 1, leakHeat: 4 }, // vitesse (cases/s) · requêtes légitimes perdues et chaleur par pique qui passe
+  firewall: { price: 120, upgradePrice: 150, block: [0, 0.9, 1], power: 80, heat: 0.5 }, // niveau 0 = pas installé
   clean: { rub: 9, idle: 4 },  // cases de frottement pour nettoyer un ventilateur · s sans frotter avant d'abandonner
 };
 const MODES = [
@@ -72,6 +73,7 @@ const lb = { c: 2, r: 3, w: 2 };
 const SLOT_COLS = [1, 2, 3, 4];
 const SLOT_ROW = 7;
 const panel = { c: 0, r: 0, w: 2 };
+const firewall = { c: 2, r: 2, w: 2 }; // posé sur le câble Internet, juste au-dessus du load balancer
 
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
@@ -123,6 +125,7 @@ function newGame() {
     viral: 0, heatwave: 0,  // secondes restantes
     bad: [], ddos: null,    // requêtes malveillantes sur le câble · vague en cours {n, rate, acc}
     mini: null,             // mini-jeu en cours {kind:'clean', fan, idle}
+    firewall: 0, fwFlash: 0, // niveau du pare-feu · éclat quand il bloque
     particles: [],
     build: null,            // case libre visée pour un achat {c, r}
   };
@@ -142,11 +145,12 @@ const EVENT_TXT = {
   viral: 'PIC VIRAL : TRAFIC ×2 PENDANT 20 s',
   fan: 'UN VENTILATEUR VA SE BOUCHER…',
   heatwave: 'CANICULE : LA SALLE PREND +8 °C',
+  ddos: 'ATTAQUE DDoS — UN PARE-FEU LA BLOQUE',
 };
 function startEvent(e) {
   if (e.type === 'viral') { S.viral = e.dur; S.banner = { txt: 'PIC VIRAL ! TRAFIC ×2', life: 3, bad: true }; }
   if (e.type === 'heatwave') { S.heatwave = e.dur; S.banner = { txt: 'CANICULE ! +8 °C DANS LA SALLE', life: 3, bad: true }; }
-  if (e.type === 'ddos') { S.ddos = { n: e.count, rate: e.count / e.dur, acc: 0 }; S.stats.ddosTotal += e.count; S.banner = { txt: 'ATTAQUE DDoS ! TAPE LES PIQUES ROUGES', life: 3, bad: true }; }
+  if (e.type === 'ddos') { S.ddos = { n: e.count, rate: e.count / e.dur, acc: 0 }; S.stats.ddosTotal += e.count; S.banner = { txt: S.firewall ? 'ATTAQUE DDoS — LE PARE-FEU FILTRE' : 'ATTAQUE DDoS ! PAS DE PARE-FEU…', life: 3, bad: true }; }
   if (e.type === 'fan') {
     const ok = S.fans.filter(f => !f.blocked);
     if (!ok.length) return;
@@ -158,7 +162,7 @@ function startEvent(e) {
 function stepEvents(dt) {
   for (const e of S.events) {
     if (e.done) continue;
-    if (!e.warned && e.type !== 'ddos' && S.t >= e.t - CFG.eventWarn) { e.warned = true; S.banner = { txt: `DANS ${CFG.eventWarn} s : ${EVENT_TXT[e.type]}`, life: CFG.eventWarn, bad: true }; }
+    if (!e.warned && S.t >= e.t - CFG.eventWarn) { e.warned = true; S.banner = { txt: `DANS ${CFG.eventWarn} s : ${EVENT_TXT[e.type]}`, life: CFG.eventWarn, bad: true }; }
     if (S.t >= e.t) { e.done = true; startEvent(e); }
   }
   if (S.viral > 0) S.viral -= dt;
@@ -171,13 +175,22 @@ function stepEvents(dt) {
     if (S.ddos.n <= 0) S.ddos = null;
   }
   const D = CFG.ddos;
-  for (const b of S.bad) b.d += D.speed * dt;
-  for (const b of S.bad.filter(b => b.d >= LEN_IN)) {   // la pique a percé : pénalités
-    S.rep -= D.leakRep; S.money -= D.leakMoney;
-    S.T[idx(lb.c, lb.r)] += D.leakHeat; S.T[idx(lb.c + 1, lb.r)] += D.leakHeat;
-    popups.push({ x: lb.c + 1, y: lb.r - 0.2, txt: `ATTAQUE −${D.leakRep} %`, life: 1.2, bad: true }); flash = 0.3;
+  if (S.fwFlash > 0) S.fwFlash -= dt;
+  for (const b of S.bad) {
+    b.d += D.speed * dt;
+    // passage dans le pare-feu (au milieu de sa case)
+    if (!b.checked && b.d >= 1.5) {
+      b.checked = true;
+      if (S.firewall && Math.random() < CFG.firewall.block[S.firewall]) {
+        b.dead = true; S.stats.ddosBlocked++; S.fwFlash = 0.25; burst(...badPos(b), C.red);
+      }
+    }
   }
-  S.bad = S.bad.filter(b => b.d < LEN_IN);
+  for (const b of S.bad.filter(b => !b.dead && b.d >= LEN_IN)) {   // la pique a percé : elle bouche le load balancer
+    for (let j = 0; j < D.leakLoss; j++) { if (S.lbBuffer.length) S.lbBuffer.pop(); loseRequest(lb.c + 1, lb.r); }
+    S.T[idx(lb.c, lb.r)] += D.leakHeat; S.T[idx(lb.c + 1, lb.r)] += D.leakHeat;
+  }
+  S.bad = S.bad.filter(b => !b.dead && b.d < LEN_IN);
   // mini-jeu : abandon si on ne frotte plus
   if (S.mini && (S.mini.idle += dt) > CFG.clean.idle) S.mini = null;
 }
@@ -220,6 +233,7 @@ function computeDemand() {
   let w = CFG.power.lb;
   S.servers.forEach(sv => { w += serverWatts(sv); });
   for (const f of S.fans) w += CFG.power.fan[f.speed];
+  if (S.firewall) w += CFG.firewall.power;
   return w;
 }
 const supplyNow = () => S.power.outage > 0 ? 0 : S.power.cap;
@@ -292,6 +306,7 @@ function stepHeat(dt) {
     T[idx(SLOT_COLS[i], SLOT_ROW)] += (H.idle + (H.full - H.idle) * load) * dt;
   });
   if (!S.power.tripped) { T[idx(lb.c, lb.r)] += H.lb * dt; T[idx(lb.c + 1, lb.r)] += H.lb * dt; }
+  if (!S.power.tripped && S.firewall) { T[idx(firewall.c, firewall.r)] += CFG.firewall.heat * dt; T[idx(firewall.c + 1, firewall.r)] += CFG.firewall.heat * dt; }
   // ventilateurs : zone 3×3
   for (const f of S.fans) {
     const cool = S.power.tripped || f.blocked ? 0 : CFG.fan.cool[f.speed] * dt;
@@ -460,7 +475,7 @@ let flash = 0;
 // Sprites dessinés dans Figma (fichier « SURCHAUFFE – Direction artistique »), exportés en SVG.
 // Coordonnées des sprites en pixels de design : 1 case = 64 px.
 const SPR = {};
-['serveur', 'loadbalancer', 'internet', 'emplacement', 'dalle', 'ventilateur', 'helice', 'tableau', 'onduleur', 'requete-malveillante', 'poussiere'].forEach(n => {
+['serveur', 'loadbalancer', 'internet', 'emplacement', 'dalle', 'ventilateur', 'helice', 'tableau', 'onduleur', 'requete-malveillante', 'poussiere', 'parefeu', 'emplacement-parefeu'].forEach(n => {
   const img = new Image(); img.onload = () => { SPR[n] = img; floorCache = null; }; img.src = `assets/sprites/${n}.svg`;
 });
 const C = { cyan: '#00DCFF', violet: '#A07CFF', green: '#00FFAA', amber: '#FFB020', red: '#FF4D4D', blue: '#3BA0FF', edge: '#3B5088', bay: '#080D1C', dim: '#1B2648', cable: '#0E5468' };
@@ -609,6 +624,19 @@ function draw(dt) {
     const col = queueColor(S.lbBuffer[i]);
     rr(X(lb.c) + k(11 + i * 10.8), Y(lb.r) + k(47), k(8), k(7), k(1.5), col || '#111A33', !!col);
   }
+
+  // Pare-feu (ou son emplacement vide)
+  if (S.firewall) {
+    sprite('parefeu', firewall.c, firewall.r, 2, 1);
+    if (S.firewall > 1) { rr(X(firewall.c) + k(110), Y(firewall.r) + k(3), k(16), k(12), k(3), C.cyan); label('II', X(firewall.c) + k(118), Y(firewall.r) + k(9.5), '#0B1020', k(8)); }
+    if (S.fwFlash > 0) { ctx.strokeStyle = C.cyan; ctx.lineWidth = 3; ctx.shadowColor = C.cyan; ctx.shadowBlur = k(14); ctx.beginPath(); ctx.roundRect(X(firewall.c) + k(3), Y(firewall.r) + k(4), k(122), k(54), k(8)); ctx.stroke(); ctx.shadowBlur = 0; }
+  } else {
+    sprite('emplacement-parefeu', firewall.c, firewall.r, 2, 1);
+    const ok = S.money >= CFG.firewall.price;
+    label('PARE-FEU', X(firewall.c) + k(94), Y(firewall.r) + k(25), C.red, k(9));
+    label(`${CFG.firewall.price} $`, X(firewall.c) + k(94), Y(firewall.r) + k(39), ok ? C.green : C.edge, k(9));
+  }
+  if (S.selected === 'firewall') selectRing(firewall.c, firewall.r, 2, 1);
 
   // Ventilateurs (+ zone de refroidissement si sélectionné)
   for (const f of S.fans) {
@@ -809,6 +837,13 @@ function infoFor(sel) {
       disabled: S.money < CFG.power.upgradePrice, run: () => { if (buy(CFG.power.upgradePrice)) { P.upgrades++; P.cap += CFG.power.upgrade; } } });
     return [`TABLEAU — ${state}\n${fmtW(P.demand)} / ${fmtW(supply)}\nAbonnement ${P.upgrades}/${CFG.power.maxUpgrades}`, acts];
   }
+  if (sel === 'firewall') {
+    const F = CFG.firewall, lv = S.firewall;
+    if (!lv) return [`PARE-FEU — pas installé\nSans lui, chaque attaque DDoS\nfait perdre des requêtes.`,
+      [{ label: 'INSTALLER', sub: `${F.price} $`, disabled: S.money < F.price, run: () => { if (buy(F.price)) { S.firewall = 1; popups.push({ x: firewall.c + 1, y: firewall.r - 0.1, txt: `-${F.price} $`, life: 1, bad: true }); } } }]];
+    return [`PARE-FEU niv. ${lv} — bloque ${Math.round(F.block[lv] * 100)} %\nAttaques bloquées : ${S.stats.ddosBlocked}\nConso ${fmtW(F.power)}`,
+      lv < 2 ? [{ label: 'NIVEAU 2', sub: `${F.upgradePrice} $`, disabled: S.money < F.upgradePrice, run: () => { if (buy(F.upgradePrice)) S.firewall = 2; } }] : []];
+  }
   if (sel === 'lb') return [`LOAD BALANCER\nMode : ${MODES[S.mode].name}\nFile ${S.lbBuffer.length}/${CFG.lb.buffer} · ${fmtW(CFG.power.lb)}`,
     [{ label: 'MODE', sub: MODES[(S.mode + 1) % MODES.length].id === 'rr' ? 'tour/tour' : 'moins chargé', run: () => { S.mode = (S.mode + 1) % MODES.length; } }]];
   if (typeof sel === 'number' && S.servers[sel]) {
@@ -871,17 +906,11 @@ canvas.addEventListener('pointerdown', e => {
   const px = e.clientX - rc.left, py = e.clientY - rc.top;
   pointer = { down: true, x: px, y: py };
   if (S.mini) return;                        // pendant le nettoyage, l'écran sert à frotter
-  // DDoS : taper une pique la détruit (zone de tape généreuse)
-  const hit = S.bad.find(b => { const [x, y] = badPos(b); return Math.hypot(X(x) - px, Y(y) - py) < cell * CFG.ddos.hit; });
-  if (hit) {
-    S.bad.splice(S.bad.indexOf(hit), 1); S.stats.ddosBlocked++;
-    const [x, y] = badPos(hit); burst(x, y, C.red); popups.push({ x, y: y - 0.2, txt: 'BLOQUÉE', life: 0.6 });
-    return;
-  }
   const c = Math.floor((px - offX) / cell), r = Math.floor((py - offY) / cell);
   S.build = null;
   if (c < 0 || r < 0 || c >= CFG.cols || r >= CFG.rows) { S.selected = null; return; }
   if (r === panel.r && c >= panel.c && c < panel.c + panel.w) { S.selected = 'panel'; return; }
+  if (r === firewall.r && c >= firewall.c && c < firewall.c + firewall.w) { S.selected = 'firewall'; return; }
   if (r === lb.r && c >= lb.c && c < lb.c + lb.w) {
     if (S.selected === 'lb') S.mode = (S.mode + 1) % MODES.length;
     S.selected = 'lb'; return;
