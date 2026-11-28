@@ -13,7 +13,7 @@ Settings → Pages → Source : *Deploy from a branch* → `main` / `(root)` →
 ## Avancement
 - [x] Étape 1 — prototype : grille, arrivée Internet, un serveur, requêtes web
 - [x] Étape 2 — load balancer, plusieurs serveurs, files
-- [ ] Étape 3 — chaleur + ventilateurs
+- [x] Étape 3 — chaleur + ventilateurs
 - [ ] Étape 4 — énergie + PSU + onduleur
 - [ ] Étape 5 — nuit complète + étoiles
 

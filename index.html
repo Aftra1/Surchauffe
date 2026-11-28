@@ -22,17 +22,21 @@
     <div class="stat"><span class="lbl">ARGENT</span><span id="hud-money">0 $</span></div>
   </header>
   <div id="gauges">
-    <div class="gauge"><span class="lbl">FLUX TRAITÉ</span><div class="bar"><div id="g-flux"></div></div><span id="g-flux-txt">0/0</span></div>
+    <div class="gauge-list">
+      <div class="gauge"><span class="lbl">FLUX</span><div class="bar"><div id="g-flux"></div></div><span id="g-flux-txt">0/0</span></div>
+      <div class="gauge"><span class="lbl">CHALEUR</span><div class="bar"><div id="g-heat"></div></div><span id="g-heat-txt">22 °C</span></div>
+    </div>
+    <button id="btn-thermal" aria-label="Vue thermique"><img src="assets/sprites/thermique.svg" alt=""></button>
   </div>
   <main id="stage"><canvas id="game"></canvas></main>
-  <footer id="info">Touchez un module pour voir son état.
-Touchez une case « + » pour acheter un serveur.</footer>
+  <footer id="info"></footer>
 
   <div id="overlay" class="hidden">
     <div class="panel">
       <h1 id="ov-title">SURCHAUFFE</h1>
       <p id="ov-text">Admin de nuit. Fais passer les requêtes avant qu&#39;elles expirent.
-Achète des serveurs et règle le load balancer.</p>
+Achète des serveurs, règle le load balancer
+et installe des ventilateurs avant que ça chauffe.</p>
       <button id="ov-btn">COMMENCER LA NUIT</button>
     </div>
   </div>

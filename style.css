@@ -18,11 +18,15 @@ body { display: flex; flex-direction: column; gap: 8px; padding: calc(env(safe-a
 #hud-money { color: var(--accent-green); }
 
 /* Jauge de flux */
-#gauges { padding: 8px 10px; background: var(--chassis-dark); border: 1px solid #1B2648; border-radius: 10px; }
-.gauge { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 10px; font-size: 11px; font-variant-numeric: tabular-nums; }
+#gauges { display: flex; gap: 10px; align-items: center; padding: 8px 8px 8px 10px; background: var(--chassis-dark); border: 1px solid #1B2648; border-radius: 10px; }
+.gauge-list { flex: 1; display: flex; flex-direction: column; gap: 7px; }
+.gauge { display: grid; grid-template-columns: 58px 1fr auto; align-items: center; gap: 10px; font-size: 11px; font-variant-numeric: tabular-nums; }
 .bar { height: 8px; background: var(--bay-empty); border-radius: 4px; overflow: hidden; box-shadow: inset 0 0 0 1px #16203D; }
 .bar > div { height: 100%; width: 0; background: var(--accent-cyan); border-radius: 4px; box-shadow: 0 0 10px currentColor; transition: width .25s ease, background .25s; }
-#g-flux-txt { color: var(--text-dim); min-width: 86px; text-align: right; }
+#g-flux-txt, #g-heat-txt { color: var(--text-dim); min-width: 86px; text-align: right; }
+#btn-thermal { flex: none; width: 46px; height: 46px; display: grid; place-items: center; background: var(--bay-empty); border: 1px solid #24335C; border-radius: 10px; transition: background .2s, box-shadow .2s, border-color .2s; }
+#btn-thermal img { width: 26px; height: 26px; }
+#btn-thermal.on { background: #2A1420; border-color: #FF3B2F; box-shadow: 0 0 16px rgba(255,59,47,.45); }
 
 /* Salle */
 #stage { flex: 1; position: relative; border-radius: 14px; overflow: hidden; border: 1px solid #1B2648; }
