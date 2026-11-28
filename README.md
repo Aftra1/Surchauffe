@@ -22,6 +22,7 @@ Settings → Pages → Source : *Deploy from a branch* → `main` / `(root)` →
 - [x] Itération 3 — climatiseur, panneaux solaires, cache ; usure des serveurs (entretien, panne, support/technicien) ; nom de l'entreprise ; 21 succès permanents (onglet 🏆) ; résumé d'absence détaillé avec journal ; rééquilibrage de la fin de partie
 - [x] Itération 4 — version PC (colonne centrée, menu à côté du jeu, clavier : M, T, 1–8, A/O/C/S, Échap), bridage thermique, changer de type / vendre un serveur, déplacer les équipements, boutique d'actions, missions du jour, datacenter de fin de partie, revenus par heure, résumé d'absence regroupé avec barre de progression, attaques DDoS en requêtes rouges qui traversent le pare-feu
 - [x] Itération 5 — transfert de partie (code exporter/importer), astuces contextuelles, événements bug logiciel et client VIP, Gestionnaire (achat auto), démarrage plus rapide, jour/nuit dans la salle, ambiance sonore, graphique des revenus, apparences de serveurs (succès) ; hors ligne : 10 min simulées puis extrapolation, sans événements
+- [x] Itération 6 — GPU +30 % chaleur/watts, requête IA (GPU seulement), niveaux de serveur 6 à 10, pertes par type + alerte de saturation, gains par serveur, page « Comment jouer », « Tout entretenir », Ventilos intelligents
 
 Tous les réglages d'équilibrage sont en haut de `game.js` (objet `CFG`).
 À chaque mise à jour, change `VERSION` dans `sw.js`.

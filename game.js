@@ -10,7 +10,7 @@ const CFG = {
            gainFast: 0.02, gainSlow: 0.005, lossLost: 0.4, lossOffline: 0.5, min: 10 },
   slotPrices: [0, 250, 2000, 8000, 20000, 45000, 90000, 160000], // prix des emplacements de serveur (le 1er est offert)
   roomPrice: 25000,                        // agrandir la salle : 2e rangée de 4 serveurs
-  serverLevel: { max: 5, cost: 300, growth: 3, speed: 0.25, heat: 0.15 }, // niveaux de serveur
+  serverLevel: { max: 10, cost: 300, growth: 3, speed: 0.25, heat: 0.15 }, // niveaux de serveur
   priceGrowth: { fan: 1.5, ups: 1.6 },     // chaque achat du même type coûte plus cher
   travelSpeed: 4,             // cases / s le long des câbles
   request: { process: 0.5, timeout: 8, gain: 1 },  // valeurs de base, modifiées par les améliorations
@@ -76,6 +76,7 @@ const UPGRADES = [
   { id: 'cooling',   name: 'Ventilos turbo',     desc: 'Les ventilateurs refroidissent 25 % de plus',       max: 3,  cost: 300,  growth: 3 },
   { id: 'eco',       name: 'Basse consommation', desc: 'Les serveurs consomment 10 % de moins',             max: 3,  cost: 400,  growth: 3 },
   { id: 'breaker',   name: 'Disjoncteur intelligent', desc: 'Se réarme tout seul 8 s après avoir sauté',    max: 1,  cost: 600,  growth: 1 },
+  { id: 'autofan',   name: 'Ventilos intelligents', desc: 'Les ventilateurs règlent leur vitesse tout seuls selon la chaleur (moins de watts quand c\'est froid)', max: 1, cost: 2500, growth: 1 },
   { id: 'auto',      name: 'Gestionnaire',       desc: 'Achète tout seul l\'amélioration la moins chère dès que tu as 3× son prix', max: 1, cost: 40000, growth: 1 },
   { id: 'throttle',  name: 'Bridage thermique',  desc: 'À 80 °C, un serveur ne prend plus de nouvelles requêtes au lieu de planter (reprend sous 70 °C)', max: 1, cost: 700, growth: 1 },
   { id: 'tech',      name: 'Technicien',         desc: 'Nettoie les ventilateurs bouchés et répare les serveurs en panne tout seul (niv. 2 : entretien préventif)', max: 2,  cost: 900,  growth: 3 },
@@ -132,6 +133,27 @@ const MISSIONS = [
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`; };
 const missionVal = m => { const M = MISSIONS.find(x => x.id === m.id); return M.best ? M.stat() : M.stat() - m.base; };
 // revenus par heure : échantillon toutes les 10 s sur les 10 dernières minutes
+let fanAcc = 0;
+function stepAutoFans(dt) {                       // vitesse selon la température la plus haute dans la zone 3×3 du ventilateur
+  if (!lvl('autofan') || (fanAcc += dt) < 1) return; fanAcc = 0;
+  for (const f of S.fans) {
+    if (f.manual) continue;
+    let t = 0; for (let dc = -1; dc <= 1; dc++) for (let dr = -1; dr <= 1; dr++) { const c = f.c + dc, r = f.r + dr; if (c >= 0 && r >= 0 && c < CFG.cols && r < ROWS()) t = Math.max(t, tempAt(c, r)); }
+    f.speed = t >= 55 ? 3 : t >= 42 ? 2 : t >= 30 ? 1 : 0;
+  }
+}
+// 5. alerte de saturation : un type de requête perdu en masse → conseil adapté
+let satAcc = 0;
+function stepSaturation(dt) {
+  if ((satAcc += dt) < 10) return; satAcc = 0;
+  const L = S.stats.lostBy || {}, prev = S.lostPrev || {}; S.lostPrev = { ...L };
+  if (catchup || (S.satCool || 0) > S.t) return;
+  let worst = null, n = 0;
+  for (const t in L) { const d = L[t] - (prev[t] || 0); if (d > n) { n = d; worst = t; } }
+  if (!worst || n < 8) return;
+  const advice = worst === 'db' ? 'AJOUTE UN SERVEUR BDD' : worst === 'ai' ? 'AJOUTE UN SERVEUR GPU' : (worst === 'image' || worst === 'stream') ? 'AJOUTE UN GPU OU UN SERVEUR' : 'AJOUTE UN SERVEUR OU AMÉLIORE LE LOAD BALANCER';
+  S.banner = { txt: `${REQ[worst].name.toUpperCase()} : ${n} PERDUES EN 10 s — ${advice}`, life: 4, bad: true }; S.satCool = S.t + 90;
+}
 let autoAcc = 0;
 function stepAutoBuy(dt) {
   if (!lvl('auto') || (autoAcc += dt) < 2) return; autoAcc = 0;
@@ -159,7 +181,7 @@ function stepDaily() {
 let achAcc = 0;
 function checkAch(dt) {
   if ((achAcc += dt) < 1) return; achAcc = 0;
-  stepDaily(); stepIncome(); stepAutoBuy(1); checkTips();
+  stepDaily(); stepIncome(); stepAutoBuy(1); checkTips(); stepAutoFans(1); stepSaturation(1);
   for (const a of ACH) {
     if (META.ach.includes(a.id) || !a.ok()) continue;
     META.ach.push(a.id); saveMeta(); S.newAch = true;
@@ -343,13 +365,15 @@ const REQ = {
   db:     { name: 'Base de données', color: '#B98CFF', w: 2.5, gain: 3, timeout: 12, users: 200, weight: 12 },
   stream: { name: 'Streaming',       color: '#FF8A3D', w: 4,   gain: 5, timeout: 10, users: 450, weight: 7 },
   pay:    { name: 'Paiement',        color: '#FFE27A', w: 1,   gain: 8, timeout: 5,  users: 900, weight: 4 },
+  ai:     { name: 'IA',              color: '#FF5CC8', w: 6,   gain: 16, timeout: 14, users: 2000, weight: 5 },   // seuls les GPU la traitent
 };
 const typeUnlocked = t => S.users >= REQ[t].users || (S.typesSeen || []).includes(t);
 // les requêtes BDD n'arrivent que si un serveur BDD peut les traiter (sinon elles seraient toutes perdues)
-const typeServed = t => t !== 'db' || S.servers.some(sv => sv && kindOf(sv).accepts('db'));
+const typeServed = t => (t !== 'db' && t !== 'ai') || S.servers.some(sv => sv && kindOf(sv).accepts(t));
 const REQ_KEYS = Object.keys(REQ);
 function typeList() {
   if (typeUnlocked('db') && !typeServed('db') && !S.dbHint) { S.dbHint = true; S.banner = { txt: 'DES CLIENTS VEULENT UNE BASE DE DONNÉES : INSTALLE UN SERVEUR BDD', life: 5 }; }
+  if (S.users >= REQ.ai.users && !typeServed('ai') && !S.aiHint) { S.aiHint = true; S.banner = { txt: 'DES CLIENTS VEULENT DE L\'IA : SEULS LES SERVEURS GPU PEUVENT LA TRAITER', life: 5 }; }
   const ts = REQ_KEYS.filter(t => typeUnlocked(t) && typeServed(t));
   ts.tot = ts.reduce((a, t) => a + REQ[t].weight, 0); return ts;
 }
@@ -361,12 +385,12 @@ function pickType(ts = typeList()) {
 const tmo = q => REQ[q.type || 'web'].timeout;
 // Types de serveurs : standard, BDD (seul à traiter la base de données), GPU (2× plus rapide sur images et streaming)
 const KINDS = {
-  std: { name: 'Standard', mult: 1,   unlock: null,     accepts: t => t !== 'db' },
-  db:  { name: 'BDD',      mult: 1.5, unlock: 'db',     accepts: t => t === 'db' || t === 'web' },
-  gpu: { name: 'GPU',      mult: 2,   unlock: 'stream', accepts: t => t !== 'db', fast: ['image', 'stream'] },
+  std: { name: 'Standard', mult: 1,   unlock: null,     accepts: t => t !== 'db' && t !== 'ai' },
+  db:  { name: 'BDD',      mult: 1.5, unlock: 'db',     accepts: t => t === 'db' || t === 'web' },   // seul à traiter la base de données
+  gpu: { name: 'GPU',      mult: 2,   unlock: 'stream', accepts: t => t !== 'db', fast: ['image', 'stream', 'ai'], heat: 1.3 },   // +30 % chaleur et watts
 };
 const kindOf = sv => KINDS[sv.kind || 'std'];
-const preferred = t => (t === 'db' ? 'db' : t === 'image' || t === 'stream' ? 'gpu' : 'std');
+const preferred = t => (t === 'db' ? 'db' : t === 'image' || t === 'stream' || t === 'ai' ? 'gpu' : 'std');
 
 const MODES = [
   { id: 'rr',    name: 'TOUR PAR TOUR' },
@@ -590,7 +614,7 @@ const solarW = () => S.solars.length * CFG.solar.watts * sunFactor();
 function serverWatts(sv) {
   if (!sv || sv.off || sv.broken || sv.crashed > 0) return 0;
   const P = CFG.power.server, size = coresN() / CFG.server.cores;   // plus de cœurs = plus de watts
-  return (P[0] + (P[1] - P[0]) * sv.cores.length / coresN()) * size * levelHeat(sv) * Math.pow(0.9, lvl('eco'));
+  return (P[0] + (P[1] - P[0]) * sv.cores.length / coresN()) * size * levelHeat(sv) * (kindOf(sv).heat || 1) * Math.pow(0.9, lvl('eco'));
 }
 function computeDemand() {
   let w = CFG.power.lb;
@@ -675,7 +699,7 @@ function stepHeat(dt) {
     if (!serverRuns(sv)) return;
     if (sv.throttled && !sv.cores.length) return;            // bridé et vide : en veille, il ne chauffe plus
     const load = sv.cores.length / coresN(), size = coresN() / CFG.server.cores;
-    T[idx(SLOTS[i].c, SLOTS[i].r)] += (H.idle + (H.full - H.idle) * load) * size * levelHeat(sv) * dt;
+    T[idx(SLOTS[i].c, SLOTS[i].r)] += (H.idle + (H.full - H.idle) * load) * size * levelHeat(sv) * (kindOf(sv).heat || 1) * dt;
   });
   if (!S.power.tripped) { T[idx(lb.c, lb.r)] += H.lb * dt; T[idx(lb.c + 1, lb.r)] += H.lb * dt; }
   if (!S.power.tripped && S.firewall) { T[idx(firewall.c, firewall.r)] += CFG.firewall.heat * dt; T[idx(firewall.c + 1, firewall.r)] += CFG.firewall.heat * dt; }
@@ -743,7 +767,7 @@ function step(dt) {
     const type = pickType(types);
     if (!(S.typesSeen || (S.typesSeen = [])).includes(type)) {
       S.typesSeen.push(type);
-      if (type !== 'web') S.banner = { txt: type === 'db' ? 'NOUVEAU : REQUÊTES BASE DE DONNÉES — IL FAUT UN SERVEUR BDD' : `NOUVEAU TYPE DE REQUÊTE : ${REQ[type].name.toUpperCase()}`, life: 4 };
+      if (type !== 'web') S.banner = { txt: type === 'db' ? 'NOUVEAU : REQUÊTES BASE DE DONNÉES — IL FAUT UN SERVEUR BDD' : type === 'ai' ? 'NOUVEAU : REQUÊTES IA — SEULS LES GPU LES TRAITENT (×16 $)' : `NOUVEAU TYPE DE REQUÊTE : ${REQ[type].name.toUpperCase()}`, life: 4 };
     }
     S.inbound.push({ d: 0, age: 0, type });
     S.arrivedWindow.push(S.t);
@@ -760,14 +784,14 @@ function step(dt) {
     if (q.type === 'web' && S.caches.length && Math.random() < Math.min(CFG.cache.max, CFG.cache.hit * S.caches.length)) { serveFromCache(q); continue; }
     // débordement : quand le load balancer est à moitié plein, le datacenter prend la requête s'il a de la place
     if (S.dc && S.lbBuffer.length >= lbBufferN() * CFG.dc.overflow && S.dc.tokens >= 1) { S.dc.tokens--; serveFromDC(q); continue; }
-    if (S.lbBuffer.length < lbBufferN()) S.lbBuffer.push(q); else loseRequest(lb.c + 1, lb.r);
+    if (S.lbBuffer.length < lbBufferN()) S.lbBuffer.push(q); else loseRequest(lb.c + 1, lb.r, q);
   }
   if (S.dc) S.dc.tokens = Math.min(dcRate() * Math.max(dt, 0.25), S.dc.tokens + dcRate() * dt);
   S.inbound = S.inbound.filter(q => q.d < LEN_IN);
 
   // 3. Load balancer : vieillissement, expiration, envoi
   for (const q of S.lbBuffer) q.age += dt;
-  S.lbBuffer = S.lbBuffer.filter(q => (q.age < tmo(q)) || (loseRequest(lb.c + 1, lb.r), false));
+  S.lbBuffer = S.lbBuffer.filter(q => (q.age < tmo(q)) || (loseRequest(lb.c + 1, lb.r, q), false));
   S.lbAcc = Math.min(S.lbAcc + lbRateN() * dt, lbRateN() * dt + 2);   // plafond proportionnel au pas : même débit en jeu et en rattrapage hors ligne
   while (S.lbAcc >= 1 && S.lbBuffer.length) {
     // on cherche, parmi les premières requêtes en attente, une qui a un serveur compatible libre
@@ -785,7 +809,7 @@ function step(dt) {
   for (const q of S.outbound) { q.d += CFG.travelSpeed * dt; q.age += dt; }
   for (const q of S.outbound.filter(q => q.d >= LEN_OUT[q.target])) {
     const sv = S.servers[q.target];
-    if (!sv) { loseRequest(SLOTS[q.target].c + 0.5, SLOTS[q.target].r); continue; }   // serveur vendu entre-temps
+    if (!sv) { loseRequest(SLOTS[q.target].c + 0.5, SLOTS[q.target].r, q); continue; }   // serveur vendu entre-temps
     sv.incoming--; sv.queue.push(q);
   }
   S.outbound = S.outbound.filter(q => q.d < LEN_OUT[q.target]);
@@ -806,7 +830,7 @@ function step(dt) {
     if (sv.crashed > 0 || sv.off || sv.broken || S.power.tripped) {
       if (sv.crashed > 0) sv.crashed -= dt;
       for (const q of sv.queue) q.age += dt;
-      sv.queue = sv.queue.filter(q => (q.age < tmo(q)) || (loseRequest(x, y), false));
+      sv.queue = sv.queue.filter(q => (q.age < tmo(q)) || (loseRequest(x, y, q), false));
       return;
     }
     // bridage thermique : il finit son travail mais n'accepte plus rien tant qu'il est trop chaud
@@ -814,7 +838,7 @@ function step(dt) {
     else sv.throttled = false;
     if (t >= CFG.heat.crash) {               // arrêt d'urgence
       sv.crashed = CFG.heat.crashTime; S.stats.crashes++; S.lastCrash = S.t; sfx('crash');
-      sv.cores.forEach(() => loseRequest(x, y));
+      sv.cores.forEach(q => loseRequest(x, y, q));
       sv.cores = [];
       popups.push({ x, y: y - 0.3, txt: 'SURCHAUFFE !', life: 1.6, bad: true });
       return;
@@ -826,13 +850,13 @@ function step(dt) {
     if (lvl('tech') > 1 && sv.wear >= 85) repair(sv, i, 'TECHNICIEN');
     if (sv.wear >= 100) {
       sv.wear = 100; sv.broken = true; sv.brokenFor = 0; S.stats.breakdowns = (S.stats.breakdowns || 0) + 1; sfx('crash');
-      [...sv.cores, ...sv.queue].forEach(() => loseRequest(x, y)); sv.cores = []; sv.queue = [];
+      [...sv.cores, ...sv.queue].forEach(q => loseRequest(x, y, q)); sv.cores = []; sv.queue = [];
       popups.push({ x, y: y - 0.3, txt: 'EN PANNE !', life: 1.6, bad: true });
       return;
     }
     const speed = speedFactor(t);
     for (const q of sv.queue) q.age += dt;
-    sv.queue = sv.queue.filter(q => (q.age < tmo(q)) || (loseRequest(x, y), false));
+    sv.queue = sv.queue.filter(q => (q.age < tmo(q)) || (loseRequest(x, y, q), false));
     while (sv.cores.length < coresN() && sv.queue.length) {
       const q = sv.queue.shift(), K = kindOf(sv);
       q.left = processT() * REQ[q.type || 'web'].w / (K.fast && K.fast.includes(q.type) ? 2 : 1); sv.cores.push(q);
@@ -843,7 +867,7 @@ function step(dt) {
     for (const q of sv.cores.filter(q => q.left <= 0)) {
       const fast = q.age <= tmo(q) / 2, g = gainPerReq() * REQ[q.type || 'web'].gain * (fast ? 1.5 : 1) * (q.vip ? 3 : 1);
       S.money += g; S.stats.earned += g;
-      S.processed++; sv.processed++;
+      S.processed++; sv.processed++; sv.earned = (sv.earned || 0) + g;
       S.processedWindow.push(S.t);
       const U = CFG.users, mk = Math.pow(1.15, lvl('marketing')) * shareUsers();
       S.users += (fast ? U.gainFast : U.gainSlow) * mk;
@@ -879,8 +903,9 @@ function serveFromCache(q) {                     // le cache répond tout de sui
   S.stats.cacheHits = (S.stats.cacheHits || 0) + 1;
   S.users += CFG.users.gainFast * Math.pow(1.15, lvl('marketing')) * shareUsers(); S.rep += (100 - S.rep) * 0.005;
 }
-function loseRequest(x, y) {
+function loseRequest(x, y, q) {
   S.lost++;
+  if (q) { const t = q.type || 'web', L = S.stats.lostBy || (S.stats.lostBy = {}); L[t] = (L[t] || 0) + 1; }
   S.users = Math.max(CFG.users.min, S.users - CFG.users.lossLost);
   S.rep += (0 - S.rep) * 0.005;
   popups.push({ x, y: y - 0.1, txt: '-1 client', life: 0.9, bad: true });
@@ -1388,27 +1413,27 @@ function infoFor(sel) {
       const acts = kinds.map(k => ({ label: `→ ${KINDS[k].name.toUpperCase()}`, sub: `${fmtN(convertCost(sel, k))} $`, disabled: S.money < convertCost(sel, k), run: () => {
         if (!buy(convertCost(sel, k))) return;
         sv.kind = k; const ok = q => kindOf(sv).accepts(q.type || 'web');
-        sv.queue = sv.queue.filter(q => ok(q) || (loseRequest(SLOTS[sel].c + 0.5, SLOTS[sel].r), false));
+        sv.queue = sv.queue.filter(q => ok(q) || (loseRequest(SLOTS[sel].c + 0.5, SLOTS[sel].r, q), false));
         popups.push({ x: SLOTS[sel].c + 0.5, y: SLOTS[sel].r - 0.1, txt: KINDS[k].name.toUpperCase(), life: 1.2 }); S.srvMore = null; save(); } }));
       if (srvCount() > 1) acts.push({ label: 'VENDRE', sub: `+${fmtN(serverValue(sel, sv))} $`, tone: 'danger', run: () => {
-        [...sv.cores, ...sv.queue].forEach(() => loseRequest(SLOTS[sel].c + 0.5, SLOTS[sel].r));
-        S.outbound = S.outbound.filter(q => q.target !== sel || (loseRequest(SLOTS[sel].c + 0.5, SLOTS[sel].r), false));
+        [...sv.cores, ...sv.queue].forEach(q => loseRequest(SLOTS[sel].c + 0.5, SLOTS[sel].r, q));
+        S.outbound = S.outbound.filter(q => q.target !== sel || (loseRequest(SLOTS[sel].c + 0.5, SLOTS[sel].r, q), false));
         S.money += serverValue(sel, sv); S.servers[sel] = null; S.selected = null; S.srvMore = null; save(); } });
       acts.push({ label: 'RETOUR', tone: 'ghost', run: () => { S.srvMore = null; } });
       return [`SRV ${sel + 1} — changer de type ou vendre\nLe niveau et l'usure sont gardés.\nVendre rend ${Math.round(CFG.sellRatio * 100)} % du prix de l'emplacement.`, acts];
     }
-    return [`SRV ${sel + 1} ${kindOf(sv).name} · niv. ${sv.level || 1} — ${Math.round(t)} °C\n${state} · usure ${wr} %${sv.broken ? ` · ${lvl('tech') ? 'technicien' : 'support'} dans ${Math.max(0, Math.ceil((lvl('tech') ? CFG.wear.techDelay : CFG.wear.support) - (sv.brokenFor || 0)))} s` : ''}\nFile ${sv.queue.length}/${queueN()} · ${fmtW(serverWatts(sv))}`,
+    return [`SRV ${sel + 1} ${kindOf(sv).name} niv. ${sv.level || 1} — ${Math.round(t)} °C\n${state} · usure ${wr} %${sv.broken ? ` · ${lvl('tech') ? 'technicien' : 'support'} dans ${Math.max(0, Math.ceil((lvl('tech') ? CFG.wear.techDelay : CFG.wear.support) - (sv.brokenFor || 0)))} s` : ''}\nFile ${sv.queue.length}/${queueN()} · ${fmtW(serverWatts(sv))} · +${fmtN(sv.earned || 0)} $`,
       [fix, (sv.level || 1) < CFG.serverLevel.max ? { label: `NIVEAU ${(sv.level || 1) + 1}`, sub: `${fmtN(levelCost(sv))} $`, disabled: S.money < levelCost(sv),
          run: () => { const p = levelCost(sv); if (buy(p)) { sv.level = (sv.level || 1) + 1; popups.push({ x: SLOTS[sel].c + 0.5, y: SLOTS[sel].r - 0.1, txt: `NIVEAU ${sv.level} !`, life: 1.2 }); save(); } } } : null,
        { label: sv.off ? 'ALLUMER' : 'ÉTEINDRE', tone: sv.off ? '' : 'ghost', run: () => {
-        if (!sv.off) { [...sv.cores, ...sv.queue].forEach(() => loseRequest(SLOTS[sel].c + 0.5, SLOTS[sel].r)); sv.cores = []; sv.queue = []; }
+        if (!sv.off) { [...sv.cores, ...sv.queue].forEach(q => loseRequest(SLOTS[sel].c + 0.5, SLOTS[sel].r, q)); sv.cores = []; sv.queue = []; }
         sv.off = !sv.off; } },
        { label: '⋯', tone: 'ghost', run: () => { S.srvMore = sel; } }].filter(Boolean)];
   }
   if (sel && sel.kind === 'fan' && sel.blocked) return [`VENTILATEUR BOUCHÉ !\nIl ne refroidit plus.\nTouche-le pour le nettoyer.`,
     [{ label: 'NETTOYER', tone: 'danger', run: () => cleanFan(sel) }]];
-  if (sel && sel.kind === 'fan') return [`VENTILATEUR — vitesse ${sel.speed}/3\n${sel.filter ? 'Filtre : protégé de la poussière' : 'Sans filtre : peut se boucher'}\nConso ${fmtW(CFG.power.fan[sel.speed])} · touche = vitesse`,
-    [sel.filter ? null : { label: 'FILTRE', sub: `${CFG.fan.filterPrice} $`, disabled: S.money < CFG.fan.filterPrice, run: () => { if (buy(CFG.fan.filterPrice)) { sel.filter = true; popups.push({ x: sel.c + 0.5, y: sel.r - 0.1, txt: `-${CFG.fan.filterPrice} $`, life: 1, bad: true }); } } },
+  if (sel && sel.kind === 'fan') return [`VENTILATEUR — vitesse ${sel.speed}/3${lvl('autofan') ? (sel.manual ? ' (manuel)' : ' (AUTO)') : ''}\n${sel.filter ? 'Filtre : protégé de la poussière' : 'Sans filtre : peut se boucher'}\nConso ${fmtW(CFG.power.fan[sel.speed])} · touche = vitesse`,
+    [lvl('autofan') && sel.manual ? { label: 'AUTO', run: () => { sel.manual = false; } } : null, sel.filter ? null : { label: 'FILTRE', sub: `${CFG.fan.filterPrice} $`, disabled: S.money < CFG.fan.filterPrice, run: () => { if (buy(CFG.fan.filterPrice)) { sel.filter = true; popups.push({ x: sel.c + 0.5, y: sel.r - 0.1, txt: `-${CFG.fan.filterPrice} $`, life: 1, bad: true }); } } },
      { label: 'VENDRE', sub: `+${Math.round((sel.paid || CFG.fan.price) * CFG.sellRatio)} $`, tone: 'ghost', run: () => sell(S.fans, sel, sel.paid || CFG.fan.price) }].filter(Boolean)];
   if (sel && sel.kind === 'ac') return [`CLIMATISEUR — ${sel.on ? (sel.warm >= CFG.ac.warmup ? 'EN MARCHE' : 'DÉMARRAGE…') : 'ÉTEINT'}\nRefroidit 3 rangées entières\nConso ${fmtW(sel.on ? CFG.ac.power : 0)}`,
     [{ label: sel.on ? 'ÉTEINDRE' : 'ALLUMER', tone: sel.on ? 'ghost' : '', run: () => { sel.on = !sel.on; } },
@@ -1491,7 +1516,7 @@ canvas.addEventListener('pointerdown', e => {
   const f = fanAt(c, r);
   if (f) {
     if (f.blocked) { S.selected = f; cleanFan(f); return; }      // un tap suffit à nettoyer
-    if (S.selected === f) f.speed = (f.speed + 1) % 4; S.selected = f; return;
+    if (S.selected === f) { f.speed = (f.speed + 1) % 4; if (lvl('autofan')) f.manual = true; } S.selected = f; return;
   }
   const u = upsAt(c, r);
   if (u) { S.selected = u; return; }
@@ -1548,7 +1573,9 @@ function renderMenu() {
   document.querySelectorAll('#menu-tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === menuTab));
   let html = '';
   if (menuTab === 'upg') {
-    html = (S.expanded ? '' : `<div class="upg room"><div class="upg-txt"><b>Agrandir la salle</b><small>Ajoute une 2e rangée de 4 emplacements de serveur en bas de la salle.</small></div>` +
+    const worn = S.servers.map((sv, i) => sv && !sv.broken && (sv.wear || 0) >= 30 ? i : -1).filter(i => i >= 0);
+    const wornCost = worn.reduce((a, i) => a + repairCost(S.servers[i], i), 0);
+    html = (worn.length ? `<div class="upg maint"><div class="upg-txt"><b>Tout entretenir</b><small>${worn.length} serveur(s) usé(s) à plus de 30 % — remis à neuf d'un coup.</small></div><button data-maint="1" ${S.money < wornCost ? 'disabled' : ''}>${fmtN(wornCost)} $</button></div>` : '') + (S.expanded ? '' : `<div class="upg room"><div class="upg-txt"><b>Agrandir la salle</b><small>Ajoute une 2e rangée de 4 emplacements de serveur en bas de la salle.</small></div>` +
       `<button data-room="1" ${S.money < CFG.roomPrice ? 'disabled' : ''}>${fmtN(CFG.roomPrice)} $</button></div>`) + UPGRADES.map(u => {
       const l = lvl(u.id), max = l >= u.max, cost = upgCost(u);
       return `<div class="upg"><div class="upg-txt"><b>${u.name}</b> <span class="lv">niv. ${l}/${u.max}</span><small>${u.desc}</small></div>` +
@@ -1594,10 +1621,23 @@ function renderMenu() {
       const on = META.ach.includes(a.id);
       return `<div class="ach ${on ? 'on' : ''}"><span class="ach-ic">${on ? '🏆' : '🔒'}</span><div><b>${a.name}</b><small>${a.txt}</small></div></div>`;
     }).join('') + '</div>';
+  } else if (menuTab === 'help') {
+    const H = (t, x) => `<div class="help"><b>${t}</b><p>${x}</p></div>`;
+    html = `<button data-back="1" class="wide ghost">← RETOUR</button>` +
+      H('Le but', 'Les requêtes arrivent d\'Internet, passent le pare-feu, le load balancer les répartit entre tes serveurs. Chaque requête traitée rapporte de l\'argent et des clients ; chaque requête perdue fait baisser tes clients et la satisfaction.') +
+      H('Les requêtes', Object.values(REQ).map(r => `<span style="color:${r.color}">●</span> ${r.name} : ×${r.gain} $ (dès ${r.users} clients)`).join('<br>')) +
+      H('Les serveurs', 'Standard : tout sauf la base de données et l\'IA.<br>BDD : seul à traiter la base de données (+ pages web).<br>GPU : tout sauf la base de données, 2× plus rapide sur images, streaming et IA, seul à traiter l\'IA, mais +30 % de chaleur et de watts.<br>Bouton ⋯ : changer de type ou vendre. Niveaux 1 à 10 : plus rapide, mais plus chaud.') +
+      H('Le load balancer', 'Touche-le pour changer de mode : tour par tour, le moins chargé, ou par type (chaque requête vers le serveur fait pour elle).') +
+      H('La chaleur', 'Au-dessus de 60 °C un serveur ralentit, à 85 °C il plante. Ventilateurs (zone 3×3), climatiseur (3 rangées), Bridage thermique, Ventilos intelligents. Vue thermique : bouton thermomètre.') +
+      H('L\'énergie', 'La consommation ne doit pas dépasser l\'abonnement du tableau, sinon le disjoncteur saute. Onduleurs = secours. Panneaux solaires = courant gratuit le jour (priorité solaire = facture plus basse).') +
+      H('Usure', 'Les serveurs s\'usent avec la chaleur et le travail. ENTRETIEN avant 100 %, sinon panne. Le technicien répare tout seul.') +
+      H('Événements', 'Pic viral, poussière, coupure, canicule, attaque DDoS (le pare-feu bloque les fichiers rouges), bug logiciel (touche le serveur), client VIP (paiements ×3). Annoncés 5 s avant. Aucun pendant ton absence.') +
+      H('Hors ligne', 'Ton usine continue de tourner : 10 min sont simulées en détail, la suite au même rythme.') +
+      H('Progression', 'Objectifs, missions du jour, contrats de gros clients, succès. À 2 000 clients : entrée en bourse (on recommence avec des actions et une boutique de bonus permanents). Datacenter en fin de partie.');
   } else if (menuTab === 'stats') {
     const st = S.stats, rows = [
       ['Jour', dayNumber()], ['Objectifs', `${S.goalsDone.length}/${GOALS.length}`], ['Actions (bourse)', `${META.shares} · ${META.ipos} entrée(s)`], ['Clients', fmtN(S.users)], ['Record de clients', fmtN(st.maxUsers)],
-      ['Satisfaction', Math.round(S.rep) + ' %'], ['Requêtes traitées', fmtN(S.processed)], ['Requêtes perdues', fmtN(S.lost)],
+      ['Satisfaction', Math.round(S.rep) + ' %'], ['Requêtes traitées', fmtN(S.processed)], ['Requêtes perdues', fmtN(S.lost)], ...Object.keys(REQ).filter(t => (S.stats.lostBy || {})[t]).map(t => [`· dont ${REQ[t].name}`, fmtN(S.stats.lostBy[t])]),
       ['Revenus actuels (net)', `${fmtN(Math.max(0, incomePerHour()))} $/h`], ['Argent gagné', fmtN(st.earned) + ' $'], ['Factures d\'électricité', fmtN(st.bills) + ' $'], ['Économisé grâce au solaire', fmtN(st.solarSaved || 0) + ' $'],
       ['Surchauffes', st.crashes], ['Pannes (usure)', st.breakdowns || 0], ['Bridages (chaleur)', st.throttles || 0], ['Réparations', st.repairs || 0], ['Missions du jour réussies', st.missions || 0], ['Bugs corrigés', st.bugsFixed || 0], ['Achats du gestionnaire', st.autoBuys || 0], ['Disjoncteur sauté', st.trips], ['Température max', Math.round(st.maxTemp) + ' °C'],
       ['Attaques bloquées', `${st.ddosBlocked}/${st.ddosTotal}`],
@@ -1607,6 +1647,7 @@ function renderMenu() {
     html = `<div class="row2 toggles"><button data-opt="sound" class="${OPTS.sound ? '' : 'ghost'}">SONS : ${OPTS.sound ? 'OUI' : 'NON'}</button>` +
       `<button data-opt="vibe" class="${OPTS.vibe ? '' : 'ghost'}">VIBRATIONS : ${OPTS.vibe ? 'OUI' : 'NON'}</button></div>` +
       `<div class="row2 toggles"><button data-opt="ambient" class="${OPTS.ambient !== false ? '' : 'ghost'}">AMBIANCE : ${OPTS.ambient !== false ? 'OUI' : 'NON'}</button><span></span></div>` +
+      `<button data-help="1" class="wide">COMMENT JOUER</button>` +
       `<p class="opt-h">Apparence des serveurs</p><div class="skins">` + SKINS.map(sk => { const ok = META.ach.length >= sk.need, on = (OPTS.skin || 'base') === sk.id;
         return `<button data-skin="${sk.id}" class="skin${on ? ' on' : ''}" ${ok ? '' : 'disabled'} style="--tint:${sk.tint || 'transparent'}"><i></i>${sk.name}<small>${ok ? (on ? 'choisie' : '') : `🔒 ${sk.need} succès`}</small></button>`; }).join('') + `</div>` +
       `<p class="opt-h">Transférer ma partie</p>` +
@@ -1657,6 +1698,9 @@ $('menu-body').addEventListener('click', e => {
     } else ipoArmed = Date.now() + 3000;
   }
   if (b.dataset.room) expandRoom();
+  if (b.dataset.help) menuTab = 'help';
+  if (b.dataset.back) menuTab = 'opt';
+  if (b.dataset.maint) { let n = 0; S.servers.forEach((sv, i) => { if (sv && !sv.broken && (sv.wear || 0) >= 30 && repair(sv, i)) n++; }); if (n) { S.banner = { txt: `${n} SERVEUR(S) ENTRETENU(S)`, life: 2.5 }; save(); } }
   if (b.dataset.skin) { OPTS.skin = b.dataset.skin; saveOpts(); }
   if (b.dataset.export) { save(); exportCode = 'SRCH1.' + btoa(unescape(encodeURIComponent(JSON.stringify({ s: serialize(), m: META })))); }
   if (b.dataset.copy) { try { navigator.clipboard.writeText(exportCode); S.banner = { txt: 'CODE COPIÉ', life: 2 }; } catch { $('exp-code').select(); } }
@@ -1768,8 +1812,8 @@ function serialize() {
     v: 1, savedAt: Date.now(), t: S.t, money: S.money, users: S.users, rep: S.rep, mode: S.mode, upg: S.upg,
     processed: S.processed, lost: S.lost, stats: S.stats, nextEvent: S.nextEvent, firewall: S.firewall,
     viral: S.viral, heatwave: S.heatwave, expanded: S.expanded, goalsDone: S.goalsDone, contract: S.contract, nextContract: S.nextContract, hist: S.hist, tuto: S.tuto,
-    servers: S.servers.map(sv => sv && { off: sv.off, processed: sv.processed, crashed: sv.crashed, level: sv.level || 1, kind: sv.kind || 'std', wear: Math.round((sv.wear || 0) * 100) / 100, broken: !!sv.broken, brokenFor: sv.brokenFor || 0 }), wearSeen: !!S.wearSeen, dbHint: !!S.dbHint, daily: S.daily || null, tipsSeen: S.tipsSeen || [], dc: S.dc ? { racks: S.dc.racks, served: S.dc.served || 0 } : null, lastCrash: S.lastCrash || 0, lastTrip: S.lastTrip || 0, typesSeen: S.typesSeen || [],
-    fans: S.fans.map(f => ({ c: f.c, r: f.r, speed: f.speed, filter: !!f.filter, blocked: !!f.blocked, paid: f.paid })),
+    servers: S.servers.map(sv => sv && { off: sv.off, processed: sv.processed, crashed: sv.crashed, level: sv.level || 1, kind: sv.kind || 'std', earned: Math.round(sv.earned || 0), wear: Math.round((sv.wear || 0) * 100) / 100, broken: !!sv.broken, brokenFor: sv.brokenFor || 0 }), wearSeen: !!S.wearSeen, dbHint: !!S.dbHint, aiHint: !!S.aiHint, daily: S.daily || null, tipsSeen: S.tipsSeen || [], dc: S.dc ? { racks: S.dc.racks, served: S.dc.served || 0 } : null, lastCrash: S.lastCrash || 0, lastTrip: S.lastTrip || 0, typesSeen: S.typesSeen || [],
+    fans: S.fans.map(f => ({ c: f.c, r: f.r, speed: f.speed, manual: !!f.manual, filter: !!f.filter, blocked: !!f.blocked, paid: f.paid })),
     upses: S.upses.map(u => ({ c: u.c, r: u.r, charge: u.charge, paid: u.paid })),
     acs: S.acs.map(a => ({ c: a.c, r: a.r, on: a.on, paid: a.paid })), solars: S.solars.map(o => ({ c: o.c, r: o.r, paid: o.paid })), caches: S.caches.map(o => ({ c: o.c, r: o.r, paid: o.paid })),
     power: { cap: S.power.cap, upgrades: S.power.upgrades, tripped: S.power.tripped, autoClear: !!S.power.autoClear, outage: S.power.outage, solarFirst: S.power.solarFirst !== false },
@@ -1784,7 +1828,7 @@ function load() {
   newGame();
   Object.assign(S, { t: d.t, money: d.money, users: d.users, rep: d.rep, mode: d.mode, upg: d.upg || {}, processed: d.processed, lost: d.lost,
     stats: { ...S.stats, ...d.stats }, nextEvent: d.nextEvent, firewall: d.firewall, viral: d.viral || 0, heatwave: d.heatwave || 0,
-    expanded: !!d.expanded, goalsDone: d.goalsDone || [], contract: d.contract || null, nextContract: d.nextContract || CONTRACT.first, hist: d.hist || [], tuto: d.tuto == null ? 99 : d.tuto, typesSeen: d.typesSeen || [], wearSeen: !!d.wearSeen, dbHint: !!d.dbHint, daily: d.daily || null, tipsSeen: d.tipsSeen || [], dc: d.dc ? { racks: d.dc.racks, served: d.dc.served || 0, tokens: 0 } : null, lastCrash: d.lastCrash || 0, lastTrip: d.lastTrip || 0 });
+    expanded: !!d.expanded, goalsDone: d.goalsDone || [], contract: d.contract || null, nextContract: d.nextContract || CONTRACT.first, hist: d.hist || [], tuto: d.tuto == null ? 99 : d.tuto, typesSeen: d.typesSeen || [], wearSeen: !!d.wearSeen, dbHint: !!d.dbHint, aiHint: !!d.aiHint, daily: d.daily || null, tipsSeen: d.tipsSeen || [], dc: d.dc ? { racks: d.dc.racks, served: d.dc.served || 0, tokens: 0 } : null, lastCrash: d.lastCrash || 0, lastTrip: d.lastTrip || 0 });
   S.servers = d.servers.map(x => x && Object.assign(newServer(), x));
   while (S.servers.length < SLOTS.length) S.servers.push(null);
   S.fans = d.fans.map(f => ({ kind: 'fan', angle: 0, ...f }));
