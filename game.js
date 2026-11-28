@@ -1,4 +1,4 @@
-// SURCHAUFFE — Étape 6 : événements (pic viral, DDoS, ventilateur bloqué, canicule) et mini-jeux
+// SURCHAUFFE — Étape 6 : événements (pic viral, DDoS + pare-feu, ventilateur bouché + filtre, canicule)
 'use strict';
 
 // ---------- Réglages (faciles à équilibrer) ----------
@@ -32,7 +32,7 @@ const CFG = {
     speed1: 0.7, speed2: 0.4,          // vitesse de traitement au-dessus de slow1 / slow2
     crashTime: 15,        // secondes d'arrêt d'urgence
   },
-  fan: { price: 30, cool: [0, 1, 2, 3] }, // °C/s retirés sur la zone 3×3, par vitesse 0/1/2/3
+  fan: { price: 30, cool: [0, 1, 2, 3], filterPrice: 20 }, // °C/s retirés sur la zone 3×3 par vitesse · filtre à poussière
   power: {
     base: 1000,            // W fournis par l'arrivée secteur au départ
     upgrade: 500, upgradePrice: 150, maxUpgrades: 3,  // augmenter l'abonnement
@@ -60,7 +60,6 @@ const CFG = {
   heatwave: 8,                 // °C ajoutés à la salle pendant la canicule
   ddos: { speed: 1.6, leakLoss: 1, leakHeat: 4 }, // vitesse (cases/s) · requêtes légitimes perdues et chaleur par pique qui passe
   firewall: { price: 120, upgradePrice: 150, block: [0, 0.9, 1], power: 80, heat: 0.5 }, // niveau 0 = pas installé
-  clean: { rub: 9, idle: 4 },  // cases de frottement pour nettoyer un ventilateur · s sans frotter avant d'abandonner
 };
 const MODES = [
   { id: 'rr',    name: 'TOUR PAR TOUR' },
@@ -124,7 +123,6 @@ function newGame() {
     events: CFG.events.map(e => ({ ...e, t: (e.at + (Math.random() - 0.5) * 0.04) * CFG.nightSeconds, warned: false, done: false })),
     viral: 0, heatwave: 0,  // secondes restantes
     bad: [], ddos: null,    // requêtes malveillantes sur le câble · vague en cours {n, rate, acc}
-    mini: null,             // mini-jeu en cours {kind:'clean', fan, idle}
     firewall: 0, fwFlash: 0, // niveau du pare-feu · éclat quand il bloque
     particles: [],
     build: null,            // case libre visée pour un achat {c, r}
@@ -143,7 +141,7 @@ const effectiveRate = () => currentRate() * (S.viral > 0 ? CFG.viralMult : 1);
 // ---------- Événements ----------
 const EVENT_TXT = {
   viral: 'PIC VIRAL : TRAFIC ×2 PENDANT 20 s',
-  fan: 'UN VENTILATEUR VA SE BOUCHER…',
+  fan: 'DE LA POUSSIÈRE ARRIVE (les filtres protègent)',
   heatwave: 'CANICULE : LA SALLE PREND +8 °C',
   ddos: 'ATTAQUE DDoS — UN PARE-FEU LA BLOQUE',
 };
@@ -152,10 +150,11 @@ function startEvent(e) {
   if (e.type === 'heatwave') { S.heatwave = e.dur; S.banner = { txt: 'CANICULE ! +8 °C DANS LA SALLE', life: 3, bad: true }; }
   if (e.type === 'ddos') { S.ddos = { n: e.count, rate: e.count / e.dur, acc: 0 }; S.stats.ddosTotal += e.count; S.banner = { txt: S.firewall ? 'ATTAQUE DDoS — LE PARE-FEU FILTRE' : 'ATTAQUE DDoS ! PAS DE PARE-FEU…', life: 3, bad: true }; }
   if (e.type === 'fan') {
-    const ok = S.fans.filter(f => !f.blocked);
-    if (!ok.length) return;
+    if (!S.fans.length) return;
+    const ok = S.fans.filter(f => !f.blocked && !f.filter);
+    if (!ok.length) { S.banner = { txt: 'LES FILTRES ONT ARRÊTÉ LA POUSSIÈRE', life: 2.5 }; return; }
     const f = ok[Math.floor(Math.random() * ok.length)];
-    f.blocked = true; f.dust = 1;
+    f.blocked = true;
     S.banner = { txt: 'VENTILATEUR BOUCHÉ ! TOUCHE-LE POUR LE NETTOYER', life: 3.5, bad: true };
   }
 }
@@ -191,8 +190,6 @@ function stepEvents(dt) {
     S.T[idx(lb.c, lb.r)] += D.leakHeat; S.T[idx(lb.c + 1, lb.r)] += D.leakHeat;
   }
   S.bad = S.bad.filter(b => !b.dead && b.d < LEN_IN);
-  // mini-jeu : abandon si on ne frotte plus
-  if (S.mini && (S.mini.idle += dt) > CFG.clean.idle) S.mini = null;
 }
 const badPos = b => { const [x, y] = pointAt(PATH_IN, b.d); return [x + Math.sin(b.wob + b.d * 3) * 0.28, y]; };
 function burst(x, y, color) { for (let i = 0; i < 10; i++) { const a = Math.random() * Math.PI * 2, v = 1 + Math.random() * 2; S.particles.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: 0.5, color }); } }
@@ -475,7 +472,7 @@ let flash = 0;
 // Sprites dessinés dans Figma (fichier « SURCHAUFFE – Direction artistique »), exportés en SVG.
 // Coordonnées des sprites en pixels de design : 1 case = 64 px.
 const SPR = {};
-['serveur', 'loadbalancer', 'internet', 'emplacement', 'dalle', 'ventilateur', 'helice', 'tableau', 'onduleur', 'requete-malveillante', 'poussiere', 'parefeu', 'emplacement-parefeu'].forEach(n => {
+['serveur', 'loadbalancer', 'internet', 'emplacement', 'dalle', 'ventilateur', 'helice', 'tableau', 'onduleur', 'requete-malveillante', 'poussiere', 'parefeu', 'emplacement-parefeu', 'filtre'].forEach(n => {
   const img = new Image(); img.onload = () => { SPR[n] = img; floorCache = null; }; img.src = `assets/sprites/${n}.svg`;
 });
 const C = { cyan: '#00DCFF', violet: '#A07CFF', green: '#00FFAA', amber: '#FFB020', red: '#FF4D4D', blue: '#3BA0FF', edge: '#3B5088', bay: '#080D1C', dim: '#1B2648', cable: '#0E5468' };
@@ -566,12 +563,10 @@ function drawFan(f, ghost) {
   }
   ctx.globalAlpha = 1;
   if (ghost) return;
+  if (f.filter) sprite('filtre', f.c, f.r);
   if (f.blocked) {
-    ctx.globalAlpha = 0.35 + 0.65 * f.dust; sprite('poussiere', f.c, f.r); ctx.globalAlpha = 1;
-    if (S.mini && S.mini.fan === f) {         // anneau de progression du nettoyage
-      ctx.strokeStyle = C.cyan; ctx.lineWidth = k(4); ctx.lineCap = 'round';
-      ctx.beginPath(); ctx.arc(X(f.c) + k(32), Y(f.r) + k(31), k(27), -Math.PI / 2, -Math.PI / 2 + (1 - f.dust) * Math.PI * 2); ctx.stroke();
-    } else if ((performance.now() / 300 | 0) % 2) {
+    sprite('poussiere', f.c, f.r);
+    if ((performance.now() / 300 | 0) % 2) {
       rr(X(f.c) + k(44), Y(f.r) + k(2), k(16), k(16), k(8), C.red, true); label('!', X(f.c) + k(52), Y(f.r) + k(10.5), '#fff', k(11));
     }
   }
@@ -730,12 +725,6 @@ function draw(dt) {
     ctx.globalAlpha = Math.max(0, p.life * 2); rr(X(p.x) - k(2), Y(p.y) - k(2), k(4), k(4), k(1), p.color); ctx.globalAlpha = 1;
   }
   S.particles = S.particles.filter(p => p.life > 0);
-  // Mini-jeu de nettoyage : consigne
-  if (S.mini) {
-    const f = S.mini.fan, wig = Math.sin(performance.now() / 120) * k(8);
-    rr(X(f.c) + k(6), Y(f.r) + k(20), k(52), k(22), k(6), 'rgba(8,13,28,0.85)');
-    label('↔ FROTTE', X(f.c) + k(32) + wig, Y(f.r) + k(31.5), C.cyan, k(9));
-  }
   // Canicule : bords de la salle orangés
   if (S.heatwave > 0) {
     const g = ctx.createRadialGradient(r.width / 2, r.height / 2, r.width * 0.35, r.width / 2, r.height / 2, r.height * 0.75);
@@ -854,13 +843,11 @@ function infoFor(sel) {
         if (!sv.off) { [...sv.cores, ...sv.queue].forEach(() => loseRequest(SLOT_COLS[sel] + 0.5, SLOT_ROW)); sv.cores = []; sv.queue = []; }
         sv.off = !sv.off; } }]];
   }
-  if (S.mini) return [`NETTOYAGE — frotte l'écran\nvite, dans tous les sens !\nPoussière : ${Math.round(S.mini.fan.dust * 100)} %`,
-    [{ label: 'ARRÊTER', tone: 'ghost', run: () => { S.mini = null; } }]];
-  if (sel && sel.kind === 'fan' && sel.blocked) return [`VENTILATEUR BOUCHÉ !\nIl ne refroidit plus.\nPoussière : ${Math.round(sel.dust * 100)} %`,
-    [{ label: 'NETTOYER', tone: 'danger', run: () => { S.mini = { kind: 'clean', fan: sel, idle: 0 }; } }]];
-  if (sel && sel.kind === 'fan') return [`VENTILATEUR — vitesse ${sel.speed}/3\n−${CFG.fan.cool[sel.speed]} °C/s sur 3×3\nConso ${fmtW(CFG.power.fan[sel.speed])}`,
-    [{ label: 'VITESSE', sub: `→ ${(sel.speed + 1) % 4}`, run: () => { sel.speed = (sel.speed + 1) % 4; } },
-     { label: 'VENDRE', sub: `+${Math.round(CFG.fan.price * CFG.sellRatio)} $`, tone: 'ghost', run: () => sell(S.fans, sel, CFG.fan.price) }]];
+  if (sel && sel.kind === 'fan' && sel.blocked) return [`VENTILATEUR BOUCHÉ !\nIl ne refroidit plus.\nTouche-le pour le nettoyer.`,
+    [{ label: 'NETTOYER', tone: 'danger', run: () => cleanFan(sel) }]];
+  if (sel && sel.kind === 'fan') return [`VENTILATEUR — vitesse ${sel.speed}/3\n${sel.filter ? 'Filtre : protégé de la poussière' : 'Sans filtre : peut se boucher'}\nConso ${fmtW(CFG.power.fan[sel.speed])} · touche = vitesse`,
+    [sel.filter ? null : { label: 'FILTRE', sub: `${CFG.fan.filterPrice} $`, disabled: S.money < CFG.fan.filterPrice, run: () => { if (buy(CFG.fan.filterPrice)) { sel.filter = true; popups.push({ x: sel.c + 0.5, y: sel.r - 0.1, txt: `-${CFG.fan.filterPrice} $`, life: 1, bad: true }); } } },
+     { label: 'VENDRE', sub: `+${Math.round(CFG.fan.price * CFG.sellRatio)} $`, tone: 'ghost', run: () => sell(S.fans, sel, CFG.fan.price) }].filter(Boolean)];
   if (sel && sel.kind === 'ups') {
     const pct = Math.round(sel.charge / CFG.power.ups.capacity * 100);
     return [`ONDULEUR — ${pct} %\n${P.onUps ? 'EN DÉCHARGE' : pct < 100 ? 'En recharge' : 'Plein'}\nSecours si surcharge/coupure`,
@@ -904,8 +891,6 @@ canvas.addEventListener('pointerdown', e => {
   if (!S.running) return;
   const rc = canvas.getBoundingClientRect();
   const px = e.clientX - rc.left, py = e.clientY - rc.top;
-  pointer = { down: true, x: px, y: py };
-  if (S.mini) return;                        // pendant le nettoyage, l'écran sert à frotter
   const c = Math.floor((px - offX) / cell), r = Math.floor((py - offY) / cell);
   S.build = null;
   if (c < 0 || r < 0 || c >= CFG.cols || r >= CFG.rows) { S.selected = null; return; }
@@ -929,7 +914,7 @@ canvas.addEventListener('pointerdown', e => {
   }
   const f = fanAt(c, r);
   if (f) {
-    if (f.blocked) { S.selected = f; S.mini = { kind: 'clean', fan: f, idle: 0 }; return; }
+    if (f.blocked) { S.selected = f; cleanFan(f); return; }      // un tap suffit à nettoyer
     if (S.selected === f) f.speed = (f.speed + 1) % 4; S.selected = f; return;
   }
   const u = upsAt(c, r);
@@ -937,20 +922,10 @@ canvas.addEventListener('pointerdown', e => {
   if (!isReserved(c, r)) { S.selected = null; S.build = { c, r }; return; }
   S.selected = null;
 });
-let pointer = { down: false, x: 0, y: 0 };
-canvas.addEventListener('pointermove', e => {
-  if (!pointer.down || !S.mini) return;
-  const rc = canvas.getBoundingClientRect(), px = e.clientX - rc.left, py = e.clientY - rc.top;
-  const dist = Math.hypot(px - pointer.x, py - pointer.y);
-  pointer.x = px; pointer.y = py;
-  const f = S.mini.fan;
-  f.dust = Math.max(0, f.dust - dist / (cell * CFG.clean.rub));
-  S.mini.idle = 0;
-  if (Math.random() < 0.3) burst(f.c + 0.5, f.r + 0.5, '#99A1AD');
-  if (f.dust <= 0) { f.blocked = false; S.mini = null; popups.push({ x: f.c + 0.5, y: f.r - 0.1, txt: 'PROPRE !', life: 1 }); }
-});
-const pointerUp = () => { pointer.down = false; };
-canvas.addEventListener('pointerup', pointerUp); canvas.addEventListener('pointercancel', pointerUp);
+function cleanFan(f) {
+  f.blocked = false; burst(f.c + 0.5, f.r + 0.5, '#99A1AD');
+  popups.push({ x: f.c + 0.5, y: f.r - 0.1, txt: 'PROPRE !', life: 1 });
+}
 $('btn-thermal').addEventListener('click', () => { S.thermal = !S.thermal; $('btn-thermal').classList.toggle('on', S.thermal); });
 
 // ---------- Début / fin ----------
