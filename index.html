@@ -13,7 +13,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=27">
+<link rel="stylesheet" href="style.css?v=28">
 </head>
 <body>
   <header id="hud">
@@ -50,6 +50,13 @@ Le jeu se sauvegarde tout seul, et ton usine continue de tourner quand il est fe
     </div>
   </div>
 
+  <div id="build" class="hidden">
+    <div class="menu-panel">
+      <div class="menu-head"><h2 id="build-title">INSTALLER ICI</h2><button id="build-close" aria-label="Fermer">✕</button></div>
+      <div id="build-body"></div>
+    </div>
+  </div>
+
   <div id="menu" class="hidden">
     <div class="menu-panel">
       <div class="menu-head"><h2>MENU</h2><button id="menu-close" aria-label="Fermer">✕</button></div>
@@ -58,7 +65,7 @@ Le jeu se sauvegarde tout seul, et ton usine continue de tourner quand il est fe
     </div>
   </div>
 
-  <script src="game.js?v=27"></script>
+  <script src="game.js?v=28"></script>
   <script>
     if ('serviceWorker' in navigator) {
       // Quand une nouvelle version du jeu est installée, on recharge une fois pour l'utiliser en entier

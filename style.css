@@ -67,16 +67,16 @@ body { display: flex; flex-direction: column; gap: 8px; padding: calc(env(safe-a
 
 #hud-sat { font-weight: 800; }
 /* Menu */
-#menu { position: fixed; inset: 0; z-index: 20; background: rgba(5,7,15,.75); backdrop-filter: blur(3px); display: flex; align-items: flex-end; }
-#menu.hidden { display: none; }
+#menu, #build { position: fixed; inset: 0; z-index: 20; background: rgba(5,7,15,.75); backdrop-filter: blur(3px); display: flex; align-items: flex-end; }
+#menu.hidden, #build.hidden { display: none; }
 .menu-panel { width: 100%; max-height: 82%; display: flex; flex-direction: column; background: var(--chassis-dark); border-top: 1px solid #24335C; border-radius: 18px 18px 0 0; padding: 14px 12px calc(env(safe-area-inset-bottom) + 14px); box-shadow: 0 -10px 40px rgba(0,0,0,.5); }
 .menu-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
 .menu-head h2 { font-size: 16px; letter-spacing: 3px; color: var(--accent-cyan); }
-#menu-close { font: inherit; font-size: 16px; color: var(--text); background: var(--bay-empty); border: 1px solid #24335C; border-radius: 8px; width: 36px; height: 32px; }
+#menu-close, #build-close { font: inherit; font-size: 16px; color: var(--text); background: var(--bay-empty); border: 1px solid #24335C; border-radius: 8px; width: 36px; height: 32px; }
 #menu-tabs { display: grid; grid-template-columns: 1.1fr 1.2fr 1.2fr 1fr .6fr; gap: 6px; margin-bottom: 10px; }
 #menu-tabs button { font: inherit; font-size: 10px; font-weight: 800; letter-spacing: .5px; color: var(--text-dim); background: var(--bay-empty); border: 1px solid #1B2648; border-radius: 8px; padding: 9px 4px; }
 #menu-tabs button.on { color: var(--room-bg); background: var(--accent-cyan); border-color: var(--accent-cyan); }
-#menu-body { overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+#menu-body, #build-body { overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
 .upg { display: flex; gap: 10px; align-items: center; padding: 10px; background: var(--chassis-base); border: 1px solid #24335C; border-radius: 10px; }
 .upg-txt { flex: 1; min-width: 0; font-size: 12px; line-height: 1.45; }
 .upg-txt b { color: var(--text); }

@@ -55,6 +55,9 @@ const CFG = {
   viralMult: 2,
   heatwave: 8,                 // °C ajoutés à la salle pendant la canicule
   ddos: { speed: 1.6, leakLoss: 1, leakHeat: 4 }, // vitesse (cases/s) · requêtes légitimes perdues et chaleur par pique qui passe
+  ac:    { price: 800, growth: 1.6, power: 600, cool: 4, warmup: 5, users: 150 },  // climatiseur : refroidit 3 rangées entières
+  solar: { price: 500, growth: 1.5, watts: 350, users: 100 },                      // panneau solaire : W au plus fort du jour
+  cache: { price: 600, growth: 1.8, power: 60, hit: 0.25, max: 0.6, users: 250 },  // cache : sert 25 % des pages web (max 60 %)
   firewall: { price: 120, upgradePrice: 150, block: [0, 0.9, 1], power: 80, heat: 0.5 }, // niveau 0 = pas installé
 };
 // Arbre d'améliorations (menu) : chaque niveau coûte cost × growth^niveau
@@ -86,6 +89,9 @@ const lbRateN = () => CFG.lb.rate + 10 * lvl('lbcap');
 const gainPerReq = () => (CFG.request.gain + 0.2 * lvl('premium')) * shareMoney();
 const coolMult = () => Math.pow(1.25, lvl('cooling'));
 const fanPrice = () => Math.round(CFG.fan.price * Math.pow(CFG.priceGrowth.fan, S.fans.length));
+const acPrice = () => Math.round(CFG.ac.price * Math.pow(CFG.ac.growth, S.acs.length));
+const solarPrice = () => Math.round(CFG.solar.price * Math.pow(CFG.solar.growth, S.solars.length));
+const cachePrice = () => Math.round(CFG.cache.price * Math.pow(CFG.cache.growth, S.caches.length));
 const upsPrice = () => Math.round(CFG.power.ups.price * Math.pow(CFG.priceGrowth.ups, S.upses.length));
 
 // Objectifs : guident la progression, récompense en $ versée automatiquement
@@ -281,7 +287,7 @@ function newGame() {
     expanded: false, goalsDone: [],
     selected: null,
     T: new Array(CFG.cols * CFG.rows).fill(CFG.heat.ambient),
-    fans: [], upses: [],
+    fans: [], upses: [], acs: [], solars: [], caches: [],
     power: { cap: CFG.power.base, upgrades: 0, demand: 0, overload: 0, tripped: false, onUps: false, outage: 0, energy: 0, hourAcc: 0 },
     banner: null,
     upg: {},
@@ -407,8 +413,13 @@ function isReserved(c, r) {
   if (SLOTS.some(sl => sl.c === c && sl.r === r)) return true;
   return false;
 }
+const occupied = (c, r) => !!(fanAt(c, r) || upsAt(c, r) || equipAt(c, r));
 const fanAt = (c, r) => S.fans.find(f => f.c === c && f.r === r);
 const upsAt = (c, r) => S.upses.find(u => u.c === c && u.r === r);
+const equipAt = (c, r) => [...S.acs, ...S.solars, ...S.caches].find(e => e.c === c && e.r === r);
+// Soleil : 0 la nuit, 1 vers 13 h
+const sunFactor = () => { const h = hourOfDay(); return h < 6 || h > 20 ? 0 : Math.sin(Math.PI * (h - 6) / 14); };
+const solarW = () => S.solars.length * CFG.solar.watts * sunFactor();
 
 // ---------- Énergie ----------
 function serverWatts(sv) {
@@ -421,9 +432,11 @@ function computeDemand() {
   S.servers.forEach(sv => { w += serverWatts(sv); });
   for (const f of S.fans) w += CFG.power.fan[f.speed];
   if (S.firewall) w += CFG.firewall.power;
+  for (const a of S.acs) if (a.on) w += CFG.ac.power;
+  w += S.caches.length * CFG.cache.power;
   return w;
 }
-const supplyNow = () => S.power.outage > 0 ? 0 : S.power.cap;
+const supplyNow = () => Math.round((S.power.outage > 0 ? 0 : S.power.cap) + solarW());   // le solaire marche même pendant une coupure
 const upsCharge = () => S.upses.reduce((a, u) => a + u.charge, 0);
 
 function trip(reason, auto = false) {
@@ -507,6 +520,15 @@ function stepHeat(dt) {
       T[idx(c, r)] = Math.max(ambient(), T[idx(c, r)] - cool);
     }
   }
+  // climatiseurs : 3 rangées entières, après 5 s de démarrage
+  for (const a of S.acs) {
+    if (!a.on || S.power.tripped) { a.warm = 0; continue; }
+    a.warm = Math.min(CFG.ac.warmup, (a.warm || 0) + dt);
+    if (a.warm < CFG.ac.warmup) continue;
+    const cool = CFG.ac.cool * coolMult() * dt;
+    for (let r = a.r - 1; r <= a.r + 1; r++) for (let c = 0; c < CFG.cols; c++) if (r >= 0 && r < ROWS()) T[idx(c, r)] = Math.max(ambient(), T[idx(c, r)] - cool);
+  }
+  if (!S.power.tripped) for (const k2 of S.caches) T[idx(k2.c, k2.r)] += 0.5 * dt;
   // diffusion vers les voisines + refroidissement naturel
   const N = T.slice();
   for (let r = 0; r < ROWS(); r++) for (let c = 0; c < CFG.cols; c++) {
@@ -561,6 +583,7 @@ function step(dt) {
   // 2. Câble Internet -> LB
   for (const q of S.inbound) { q.d += CFG.travelSpeed * dt; q.age += dt; }
   for (const q of S.inbound.filter(q => q.d >= LEN_IN)) {
+    if (q.type === 'web' && S.caches.length && Math.random() < Math.min(CFG.cache.max, CFG.cache.hit * S.caches.length)) { serveFromCache(q); continue; }
     if (S.lbBuffer.length < lbBufferN()) S.lbBuffer.push(q); else loseRequest(lb.c + 1, lb.r);
   }
   S.inbound = S.inbound.filter(q => q.d < LEN_IN);
@@ -650,6 +673,11 @@ function step(dt) {
   }
 }
 
+function serveFromCache(q) {                     // le cache répond tout de suite, sans serveur
+  const g = gainPerReq() * 1.5; S.money += g; S.stats.earned += g; S.processed++; S.processedWindow.push(S.t);
+  S.stats.cacheHits = (S.stats.cacheHits || 0) + 1;
+  S.users += CFG.users.gainFast * Math.pow(1.15, lvl('marketing')) * shareUsers(); S.rep += (100 - S.rep) * 0.005;
+}
 function loseRequest(x, y) {
   S.lost++;
   S.users = Math.max(CFG.users.min, S.users - CFG.users.lossLost);
@@ -665,7 +693,7 @@ let flash = 0;
 // Sprites dessinés dans Figma (fichier « SURCHAUFFE – Direction artistique »), exportés en SVG.
 // Coordonnées des sprites en pixels de design : 1 case = 64 px.
 const SPR = {};
-['serveur', 'loadbalancer', 'internet', 'emplacement', 'dalle', 'ventilateur', 'helice', 'tableau', 'onduleur', 'requete-malveillante', 'poussiere', 'parefeu', 'emplacement-parefeu', 'filtre', 'serveur-pro', 'serveur-elite', 'icone-bdd', 'icone-gpu'].forEach(n => {
+['serveur', 'loadbalancer', 'internet', 'emplacement', 'dalle', 'ventilateur', 'helice', 'tableau', 'onduleur', 'requete-malveillante', 'poussiere', 'parefeu', 'emplacement-parefeu', 'filtre', 'serveur-pro', 'serveur-elite', 'icone-bdd', 'icone-gpu', 'clim', 'solaire', 'cache'].forEach(n => {
   const img = new Image(); img.onload = () => { SPR[n] = img; floorCache = null; }; img.src = `assets/sprites/${n}.svg`;
 });
 const C = { cyan: '#00DCFF', violet: '#A07CFF', green: '#00FFAA', amber: '#FFB020', red: '#FF4D4D', blue: '#3BA0FF', edge: '#3B5088', bay: '#080D1C', dim: '#1B2648', cable: '#0E5468' };
@@ -844,6 +872,27 @@ function draw(dt) {
     for (let j = 0; j < 5; j++) rr(X(u.c) + k(15.5 + j * 7), Y(u.r) + k(19), k(5.5), k(18), k(1.5), j < bars ? col : '#16213F', j < bars);
     if (S.selected === u) selectRing(u.c, u.r, 1, 1);
   }
+  // Climatiseurs, panneaux solaires, caches
+  for (const a of S.acs) {
+    sprite('clim', a.c, a.r);
+    if (a.on && a.warm >= CFG.ac.warmup && !S.power.tripped) {      // souffle froid
+      const now = performance.now() / 1000;
+      for (let p = 0; p < 5; p++) { const ph = (now * 0.8 + p / 5) % 1; ctx.fillStyle = `rgba(127,216,255,${0.5 * (1 - ph)})`; ctx.beginPath(); ctx.arc(X(a.c) + k(14 + p * 9), Y(a.r) + k(56 + ph * 16), k(2), 0, Math.PI * 2); ctx.fill(); }
+    } else if (a.on) label('…', X(a.c) + k(32), Y(a.r) + k(45), '#7FD8FF', k(12));
+    else { ctx.fillStyle = 'rgba(5,7,15,0.55)'; ctx.fillRect(X(a.c) + k(7), Y(a.r) + k(6), k(50), k(50)); }
+    if (S.selected === a) selectRing(a.c, a.r, 1, 1);
+  }
+  for (const so of S.solars) {
+    sprite('solaire', so.c, so.r);
+    const sun = sunFactor();
+    if (sun > 0) { ctx.fillStyle = `rgba(255,226,122,${0.18 * sun})`; ctx.fillRect(X(so.c) + k(7), Y(so.r) + k(6), k(50), k(50)); }
+    if (S.selected === so) selectRing(so.c, so.r, 1, 1);
+  }
+  for (const ca of S.caches) {
+    sprite('cache', ca.c, ca.r);
+    if (!S.power.tripped && (performance.now() / 250 | 0) % 3 === 0) rr(X(ca.c) + k(12), Y(ca.r) + k(50), k(4), k(3), k(1), C.green, true);
+    if (S.selected === ca) selectRing(ca.c, ca.r, 1, 1);
+  }
   if (S.slotSel != null) selectRing(SLOTS[S.slotSel].c, SLOTS[S.slotSel].r, 1, 1);
   if (S.build) {
     ctx.fillStyle = 'rgba(255,176,32,0.10)'; ctx.fillRect(X(S.build.c) + 2, Y(S.build.r) + 2, cell - 4, cell - 4);
@@ -1005,19 +1054,6 @@ function infoFor(sel) {
         popups.push({ x: c + 0.5, y: r - 0.1, txt: `-${fmtN(p)} $`, life: 1, bad: true }); save();
       } }))];
   }
-  if (S.build) {
-    const { c, r } = S.build;
-    return [`CASE LIBRE\nVentilo : refroidit 3×3\nOnduleur : courant de secours`, [
-      { label: 'VENTILO', sub: `${fanPrice()} $`, disabled: S.money < fanPrice(), run: () => {
-        const p = fanPrice(); if (!buy(p)) return;
-        const nf = { kind: 'fan', c, r, speed: 2, angle: 0 }; S.fans.push(nf); S.selected = nf; S.build = null;
-        nf.paid = p; popups.push({ x: c + 0.5, y: r - 0.1, txt: `-${p} $`, life: 1, bad: true }); } },
-      { label: 'ONDULEUR', sub: `${upsPrice()} $`, disabled: S.money < upsPrice(), run: () => {
-        const p = upsPrice(); if (!buy(p)) return;
-        const nu = { kind: 'ups', c, r, charge: CFG.power.ups.capacity }; S.upses.push(nu); S.selected = nu; S.build = null;
-        nu.paid = p; popups.push({ x: c + 0.5, y: r - 0.1, txt: `-${p} $`, life: 1, bad: true }); } },
-    ]];
-  }
   if (sel === 'panel') {
     const supply = supplyNow();
     const state = P.tripped && P.autoClear ? 'COUPURE' : P.tripped ? 'DISJONCTÉ' : P.outage > 0 ? 'COUPURE' : P.overload > 0 ? 'SURCHARGE !' : 'OK';
@@ -1051,6 +1087,13 @@ function infoFor(sel) {
   if (sel && sel.kind === 'fan') return [`VENTILATEUR — vitesse ${sel.speed}/3\n${sel.filter ? 'Filtre : protégé de la poussière' : 'Sans filtre : peut se boucher'}\nConso ${fmtW(CFG.power.fan[sel.speed])} · touche = vitesse`,
     [sel.filter ? null : { label: 'FILTRE', sub: `${CFG.fan.filterPrice} $`, disabled: S.money < CFG.fan.filterPrice, run: () => { if (buy(CFG.fan.filterPrice)) { sel.filter = true; popups.push({ x: sel.c + 0.5, y: sel.r - 0.1, txt: `-${CFG.fan.filterPrice} $`, life: 1, bad: true }); } } },
      { label: 'VENDRE', sub: `+${Math.round((sel.paid || CFG.fan.price) * CFG.sellRatio)} $`, tone: 'ghost', run: () => sell(S.fans, sel, sel.paid || CFG.fan.price) }].filter(Boolean)];
+  if (sel && sel.kind === 'ac') return [`CLIMATISEUR — ${sel.on ? (sel.warm >= CFG.ac.warmup ? 'EN MARCHE' : 'DÉMARRAGE…') : 'ÉTEINT'}\nRefroidit 3 rangées entières\nConso ${fmtW(sel.on ? CFG.ac.power : 0)}`,
+    [{ label: sel.on ? 'ÉTEINDRE' : 'ALLUMER', tone: sel.on ? 'ghost' : '', run: () => { sel.on = !sel.on; } },
+     { label: 'VENDRE', sub: `+${fmtN(sel.paid * CFG.sellRatio)} $`, tone: 'ghost', run: () => sell(S.acs, sel, sel.paid) }]];
+  if (sel && sel.kind === 'solar') return [`PANNEAU SOLAIRE\nProduit ${fmtW(CFG.solar.watts * sunFactor())} en ce moment\n(jusqu'à ${CFG.solar.watts} W vers 13 h, 0 la nuit)`,
+    [{ label: 'VENDRE', sub: `+${fmtN(sel.paid * CFG.sellRatio)} $`, tone: 'ghost', run: () => sell(S.solars, sel, sel.paid) }]];
+  if (sel && sel.kind === 'cache') return [`CACHE — sert ${Math.round(Math.min(CFG.cache.max, CFG.cache.hit * S.caches.length) * 100)} % des pages web\nsans passer par les serveurs\nRéponses servies : ${fmtN(S.stats.cacheHits || 0)}`,
+    [{ label: 'VENDRE', sub: `+${fmtN(sel.paid * CFG.sellRatio)} $`, tone: 'ghost', run: () => sell(S.caches, sel, sel.paid) }]];
   if (sel && sel.kind === 'ups') {
     const pct = Math.round(sel.charge / CFG.power.ups.capacity * 100);
     return [`ONDULEUR — ${pct} %\n${P.onUps ? 'EN DÉCHARGE' : pct < 100 ? 'En recharge' : 'Plein'}\nSecours si surcharge/coupure`,
@@ -1067,6 +1110,7 @@ function updateHud() {
   $('hud-sat').textContent = `${Math.round(S.rep)} %`;
   $('hud-sat').style.color = S.rep < 50 ? '#FF5050' : S.rep < 75 ? '#FFB020' : '#00FFAA';
   if (menuOpen) renderMenu();
+  if (S.build && !$('build').classList.contains('hidden')) renderBuild();
   const canBuy = (!S.expanded && S.money >= CFG.roomPrice) || UPGRADES.some(u => lvl(u.id) < u.max && S.money >= upgCost(u));
   $('btn-menu').classList.toggle('badge', canBuy || (S.contract && S.contract.state === 'offer'));
   $('hud-money').textContent = `${S.money < 0 ? '−' : ''}${fmtN(Math.abs(S.money))} $`;
@@ -1115,7 +1159,9 @@ canvas.addEventListener('pointerdown', e => {
   }
   const u = upsAt(c, r);
   if (u) { S.selected = u; return; }
-  if (!isReserved(c, r)) { S.selected = null; S.build = { c, r }; return; }
+  const eq = equipAt(c, r);
+  if (eq) { S.selected = eq; return; }
+  if (!isReserved(c, r)) { S.selected = null; S.build = { c, r }; openBuild(); return; }
   S.selected = null;
 });
 function cleanFan(f) {
@@ -1123,6 +1169,41 @@ function cleanFan(f) {
   popups.push({ x: f.c + 0.5, y: f.r - 0.1, txt: 'PROPRE !', life: 1 });
 }
 $('btn-thermal').addEventListener('click', () => { S.thermal = !S.thermal; $('btn-thermal').classList.toggle('on', S.thermal); });
+
+// ---------- Panneau de construction (case vide du sol) ----------
+const BUILD = [
+  { id: 'fan',   name: 'Ventilateur',     desc: 'Refroidit la zone 3×3 autour de lui. 3 vitesses.',            price: () => fanPrice(),   users: 0 },
+  { id: 'ups',   name: 'Onduleur',        desc: 'Batterie de secours pendant les coupures et surcharges.',     price: () => upsPrice(),   users: 0 },
+  { id: 'solar', name: 'Panneau solaire', desc: `Jusqu'à ${CFG.solar.watts} W gratuits le jour (0 la nuit).`,    price: () => solarPrice(), users: CFG.solar.users },
+  { id: 'ac',    name: 'Climatiseur',     desc: `Refroidit 3 rangées entières. Consomme ${CFG.ac.power} W.`,       price: () => acPrice(),    users: CFG.ac.users },
+  { id: 'cache', name: 'Cache',           desc: 'Répond seul à une partie des pages web (+25 % chacun).',     price: () => cachePrice(), users: CFG.cache.users },
+];
+function openBuild() { $('build').classList.remove('hidden'); renderBuild(); }
+function closeBuild() { $('build').classList.add('hidden'); S.build = null; }
+function renderBuild() {
+  if (!S.build) return;
+  $('build-title').textContent = `INSTALLER ICI`;
+  const html = BUILD.map(b => {
+    const locked = S.stats.maxUsers < b.users, p = b.price();
+    return `<div class="upg"><div class="upg-txt"><b>${b.name}</b><small>${locked ? `Débloqué à ${fmtN(b.users)} clients` : b.desc}</small></div>` +
+      `<button data-build="${b.id}" ${locked || S.money < p ? 'disabled' : ''}>${locked ? '🔒' : fmtN(p) + ' $'}</button></div>`;
+  }).join('');
+  const body = $('build-body'); if (body.dataset.html !== html) { body.innerHTML = html; body.dataset.html = html; }
+}
+$('build-close').addEventListener('click', closeBuild);
+$('build-body').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b || b.disabled || !S.build) return;
+  const { c, r } = S.build, item = BUILD.find(x => x.id === b.dataset.build), p = item.price();
+  if (occupied(c, r) || !buy(p)) return;
+  let o;
+  if (item.id === 'fan') { o = { kind: 'fan', c, r, speed: 2, angle: 0, paid: p }; S.fans.push(o); }
+  if (item.id === 'ups') { o = { kind: 'ups', c, r, charge: CFG.power.ups.capacity, paid: p }; S.upses.push(o); }
+  if (item.id === 'solar') { o = { kind: 'solar', c, r, paid: p }; S.solars.push(o); }
+  if (item.id === 'ac') { o = { kind: 'ac', c, r, on: true, warm: 0, paid: p }; S.acs.push(o); }
+  if (item.id === 'cache') { o = { kind: 'cache', c, r, paid: p }; S.caches.push(o); }
+  popups.push({ x: c + 0.5, y: r - 0.1, txt: `-${fmtN(p)} $`, life: 1, bad: true });
+  closeBuild(); S.selected = o; save();
+});
 
 // ---------- Menu : améliorations, statistiques, options ----------
 let menuOpen = false, menuTab = 'upg', resetArmed = 0, ipoArmed = 0;
@@ -1266,6 +1347,7 @@ function serialize() {
     servers: S.servers.map(sv => sv && { off: sv.off, processed: sv.processed, crashed: sv.crashed, level: sv.level || 1, kind: sv.kind || 'std' }), typesSeen: S.typesSeen || [],
     fans: S.fans.map(f => ({ c: f.c, r: f.r, speed: f.speed, filter: !!f.filter, blocked: !!f.blocked, paid: f.paid })),
     upses: S.upses.map(u => ({ c: u.c, r: u.r, charge: u.charge, paid: u.paid })),
+    acs: S.acs.map(a => ({ c: a.c, r: a.r, on: a.on, paid: a.paid })), solars: S.solars.map(o => ({ c: o.c, r: o.r, paid: o.paid })), caches: S.caches.map(o => ({ c: o.c, r: o.r, paid: o.paid })),
     power: { cap: S.power.cap, upgrades: S.power.upgrades, tripped: S.power.tripped, autoClear: !!S.power.autoClear, outage: S.power.outage },
     T: S.T.map(t => Math.round(t * 10) / 10),
   };
@@ -1282,6 +1364,7 @@ function load() {
   while (S.servers.length < SLOTS.length) S.servers.push(null);
   S.fans = d.fans.map(f => ({ kind: 'fan', angle: 0, ...f }));
   S.upses = d.upses.map(u => ({ kind: 'ups', ...u }));
+  S.acs = (d.acs || []).map(a => ({ kind: 'ac', warm: 0, ...a })); S.solars = (d.solars || []).map(o => ({ kind: 'solar', ...o })); S.caches = (d.caches || []).map(o => ({ kind: 'cache', ...o }));
   Object.assign(S.power, d.power);
   if (d.T && d.T.length === S.T.length) S.T = d.T;
   floorCache = null;
