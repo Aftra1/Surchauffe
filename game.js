@@ -8,8 +8,8 @@ const CFG = {
   // Utilisateurs : ils font le trafic, et ils viennent (ou partent) selon la qualité du service
   users: { start: 25, perReq: 50,          // 50 utilisateurs = 1 requête/s en moyenne
            gainFast: 0.02, gainSlow: 0.005, lossLost: 0.4, lossOffline: 0.5, min: 10 },
-  slotPrices: [0, 400, 2000, 8000, 15000, 25000, 40000, 60000], // prix des emplacements de serveur (le 1er est offert)
-  roomPrice: 12000,                        // agrandir la salle : 2e rangée de 4 serveurs
+  slotPrices: [0, 400, 2000, 8000, 20000, 45000, 90000, 160000], // prix des emplacements de serveur (le 1er est offert)
+  roomPrice: 25000,                        // agrandir la salle : 2e rangée de 4 serveurs
   serverLevel: { max: 5, cost: 300, growth: 3, speed: 0.25, heat: 0.15 }, // niveaux de serveur
   priceGrowth: { fan: 1.5, ups: 1.6 },     // chaque achat du même type coûte plus cher
   travelSpeed: 4,             // cases / s le long des câbles
@@ -68,7 +68,7 @@ const UPGRADES = [
   { id: 'speed',     name: 'Optimisation code',  desc: 'Les serveurs traitent 10 % plus vite',              max: 8,  cost: 150,  growth: 2.6 },
   { id: 'queue',     name: 'Mémoire tampon',     desc: '+2 places dans la file de chaque serveur',          max: 3,  cost: 120,  growth: 3 },
   { id: 'cores',     name: 'Processeurs',        desc: '+1 cœur par serveur (plus de chaleur et de watts)', max: 2,  cost: 1500, growth: 5 },
-  { id: 'lbcap',     name: 'Load balancer pro',  desc: '+5 places tampon et envoi plus rapide',             max: 2,  cost: 800,  growth: 4 },
+  { id: 'lbcap',     name: 'Load balancer pro',  desc: '+5 places tampon et +10 envois/s (le goulot des grosses usines)', max: 5,  cost: 800,  growth: 4 },
   { id: 'cooling',   name: 'Ventilos turbo',     desc: 'Les ventilateurs refroidissent 25 % de plus',       max: 3,  cost: 300,  growth: 3 },
   { id: 'eco',       name: 'Basse consommation', desc: 'Les serveurs consomment 10 % de moins',             max: 3,  cost: 400,  growth: 3 },
   { id: 'breaker',   name: 'Disjoncteur intelligent', desc: 'Se réarme tout seul 8 s après avoir sauté',    max: 1,  cost: 600,  growth: 1 },
@@ -245,8 +245,11 @@ const REQ = {
   pay:    { name: 'Paiement',        color: '#FFE27A', w: 1,   gain: 8, timeout: 5,  users: 900, weight: 4 },
 };
 const typeUnlocked = t => S.users >= REQ[t].users || (S.typesSeen || []).includes(t);
+// les requêtes BDD n'arrivent que si un serveur BDD peut les traiter (sinon elles seraient toutes perdues)
+const typeServed = t => t !== 'db' || S.servers.some(sv => sv && kindOf(sv).accepts('db'));
 function pickType() {
-  const ts = Object.keys(REQ).filter(typeUnlocked), tot = ts.reduce((a, t) => a + REQ[t].weight, 0);
+  if (typeUnlocked('db') && !typeServed('db') && !S.dbHint) { S.dbHint = true; S.banner = { txt: 'DES CLIENTS VEULENT UNE BASE DE DONNÉES : INSTALLE UN SERVEUR BDD', life: 5 }; }
+  const ts = Object.keys(REQ).filter(t => typeUnlocked(t) && typeServed(t)), tot = ts.reduce((a, t) => a + REQ[t].weight, 0);
   let x = Math.random() * tot;
   for (const t of ts) { x -= REQ[t].weight; if (x <= 0) return t; }
   return 'web';
@@ -632,7 +635,7 @@ function step(dt) {
   // 3. Load balancer : vieillissement, expiration, envoi
   for (const q of S.lbBuffer) q.age += dt;
   S.lbBuffer = S.lbBuffer.filter(q => (q.age < tmo(q)) || (loseRequest(lb.c + 1, lb.r), false));
-  S.lbAcc = Math.min(S.lbAcc + lbRateN() * dt, 2);
+  S.lbAcc = Math.min(S.lbAcc + lbRateN() * dt, lbRateN() * dt + 2);   // plafond proportionnel au pas : même débit en jeu et en rattrapage hors ligne
   while (S.lbAcc >= 1 && S.lbBuffer.length) {
     // on cherche, parmi les premières requêtes en attente, une qui a un serveur compatible libre
     let j = -1, i = -1;
@@ -1413,7 +1416,7 @@ function serialize() {
     v: 1, savedAt: Date.now(), t: S.t, money: S.money, users: S.users, rep: S.rep, mode: S.mode, upg: S.upg,
     processed: S.processed, lost: S.lost, stats: S.stats, nextEvent: S.nextEvent, firewall: S.firewall,
     viral: S.viral, heatwave: S.heatwave, expanded: S.expanded, goalsDone: S.goalsDone, contract: S.contract, nextContract: S.nextContract, hist: S.hist, tuto: S.tuto,
-    servers: S.servers.map(sv => sv && { off: sv.off, processed: sv.processed, crashed: sv.crashed, level: sv.level || 1, kind: sv.kind || 'std', wear: Math.round((sv.wear || 0) * 100) / 100, broken: !!sv.broken, brokenFor: sv.brokenFor || 0 }), wearSeen: !!S.wearSeen, lastTrip: S.lastTrip || 0, typesSeen: S.typesSeen || [],
+    servers: S.servers.map(sv => sv && { off: sv.off, processed: sv.processed, crashed: sv.crashed, level: sv.level || 1, kind: sv.kind || 'std', wear: Math.round((sv.wear || 0) * 100) / 100, broken: !!sv.broken, brokenFor: sv.brokenFor || 0 }), wearSeen: !!S.wearSeen, dbHint: !!S.dbHint, lastTrip: S.lastTrip || 0, typesSeen: S.typesSeen || [],
     fans: S.fans.map(f => ({ c: f.c, r: f.r, speed: f.speed, filter: !!f.filter, blocked: !!f.blocked, paid: f.paid })),
     upses: S.upses.map(u => ({ c: u.c, r: u.r, charge: u.charge, paid: u.paid })),
     acs: S.acs.map(a => ({ c: a.c, r: a.r, on: a.on, paid: a.paid })), solars: S.solars.map(o => ({ c: o.c, r: o.r, paid: o.paid })), caches: S.caches.map(o => ({ c: o.c, r: o.r, paid: o.paid })),
@@ -1428,7 +1431,7 @@ function load() {
   newGame();
   Object.assign(S, { t: d.t, money: d.money, users: d.users, rep: d.rep, mode: d.mode, upg: d.upg || {}, processed: d.processed, lost: d.lost,
     stats: { ...S.stats, ...d.stats }, nextEvent: d.nextEvent, firewall: d.firewall, viral: d.viral || 0, heatwave: d.heatwave || 0,
-    expanded: !!d.expanded, goalsDone: d.goalsDone || [], contract: d.contract || null, nextContract: d.nextContract || CONTRACT.first, hist: d.hist || [], tuto: d.tuto == null ? 99 : d.tuto, typesSeen: d.typesSeen || [], wearSeen: !!d.wearSeen, lastTrip: d.lastTrip || 0 });
+    expanded: !!d.expanded, goalsDone: d.goalsDone || [], contract: d.contract || null, nextContract: d.nextContract || CONTRACT.first, hist: d.hist || [], tuto: d.tuto == null ? 99 : d.tuto, typesSeen: d.typesSeen || [], wearSeen: !!d.wearSeen, dbHint: !!d.dbHint, lastTrip: d.lastTrip || 0 });
   S.servers = d.servers.map(x => x && Object.assign(newServer(), x));
   while (S.servers.length < SLOTS.length) S.servers.push(null);
   S.fans = d.fans.map(f => ({ kind: 'fan', angle: 0, ...f }));

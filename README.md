@@ -18,6 +18,8 @@ Settings → Pages → Source : *Deploy from a branch* → `main` / `(root)` →
 - [x] Étape 4 — énergie + PSU + onduleur
 - [x] Étape 5 — nuit complète + étoiles
 - [x] Étape 6 — événements (pic viral, DDoS bloqué par un pare-feu, ventilateur bouché + filtre à poussière, canicule) — tout en un tap, aucun mini-jeu
+- [x] Itération 2 — salle agrandissable, niveaux de serveur, 5 types de requêtes, serveurs BDD/GPU, objectifs, contrats clients, entrée en bourse (prestige), tutoriel, sons, graphique
+- [x] Itération 3 — climatiseur, panneaux solaires, cache ; usure des serveurs (entretien, panne, support/technicien) ; nom de l'entreprise ; 21 succès permanents (onglet 🏆) ; résumé d'absence détaillé avec journal ; rééquilibrage de la fin de partie
 
 Tous les réglages d'équilibrage sont en haut de `game.js` (objet `CFG`).
 À chaque mise à jour, change `VERSION` dans `sw.js`.
@@ -26,5 +28,5 @@ Tous les réglages d'équilibrage sont en haut de `game.js` (objet `CFG`).
 - Source des visuels : fichier Figma **SURCHAUFFE – Direction artistique** — https://www.figma.com/design/o8eeseZG7nadWgic7zg3e3
   - Variables de couleur `Surchauffe / Couleurs` (mêmes noms que les variables CSS de `style.css`)
   - Composants `Sprite/…` exportés en SVG dans `assets/sprites/` (1 case = 64 px)
-- Règle : tout nouveau visuel est d'abord dessiné dans Figma, puis exporté ; le code ne dessine que les éléments dynamiques (LED, files, requêtes, textes).
+- Règle : tout nouveau visuel est d'abord dessiné dans Figma, puis exporté (exception : clim, solaire, cache, variantes de serveur et icônes BDD/GPU ont été dessinés à la main en SVG avec la même palette, quota Figma atteint — à recopier dans Figma) ; le code ne dessine que les éléments dynamiques (LED, files, requêtes, textes).
 - Police : JetBrains Mono.
