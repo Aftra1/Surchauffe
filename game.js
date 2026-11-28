@@ -31,7 +31,7 @@ const CFG = {
   fan: { price: 30, cool: [0, 1, 2, 3], filterPrice: 20 }, // °C/s retirés sur la zone 3×3 par vitesse · filtre à poussière
   power: {
     base: 1000,            // W fournis par l'arrivée secteur au départ
-    upgrade: 500, upgradePrice: 150, maxUpgrades: 3,  // augmenter l'abonnement
+    upgrade: 500, upgradePrice: 150, upgradeGrowth: 1.8, maxUpgrades: 10,  // augmenter l'abonnement (prix ×1,8 par palier)
     server: [150, 300],    // W d'un serveur à 2 cœurs : à vide / à pleine charge
     lb: 100,               // W du load balancer
     fan: [0, 30, 60, 100], // W d'un ventilateur selon sa vitesse
@@ -68,6 +68,7 @@ const UPGRADES = [
   { id: 'cooling',   name: 'Ventilos turbo',     desc: 'Les ventilateurs refroidissent 25 % de plus',       max: 3,  cost: 300,  growth: 3 },
   { id: 'eco',       name: 'Basse consommation', desc: 'Les serveurs consomment 10 % de moins',             max: 3,  cost: 400,  growth: 3 },
   { id: 'breaker',   name: 'Disjoncteur intelligent', desc: 'Se réarme tout seul 8 s après avoir sauté',    max: 1,  cost: 600,  growth: 1 },
+  { id: 'tech',      name: 'Technicien',         desc: 'Nettoie tout seul un ventilateur bouché (20 s, puis 10 s)', max: 2,  cost: 900,  growth: 3 },
 ];
 const lvl = id => (S.upg && S.upg[id]) || 0;
 const upgCost = u => Math.round(u.cost * Math.pow(u.growth, lvl(u.id)));
@@ -120,6 +121,8 @@ function expandRoom() {
   S.banner = { txt: 'SALLE AGRANDIE : 4 NOUVEAUX EMPLACEMENTS EN BAS', life: 3.5 };
   save();
 }
+
+const subPrice = () => Math.round(CFG.power.upgradePrice * Math.pow(CFG.power.upgradeGrowth, S.power.upgrades));
 
 const MODES = [
   { id: 'rr',    name: 'TOUR PAR TOUR' },
@@ -243,6 +246,8 @@ function stepEvents(dt) {
     startEvent(S.pending); S.pending = null;
     S.nextEvent = S.t + E.every[0] + Math.random() * (E.every[1] - E.every[0]);
   }
+  // technicien : nettoie les ventilateurs bouchés tout seul
+  if (lvl('tech')) for (const f of S.fans) if (f.blocked && (f.blockedFor = (f.blockedFor || 0) + dt) >= (lvl('tech') > 1 ? 10 : 20)) { f.blockedFor = 0; cleanFan(f); }
   if (S.viral > 0) S.viral -= dt;
   if (S.heatwave > 0 && (S.heatwave -= dt) <= 0) S.banner = { txt: 'FIN DE LA CANICULE', life: 2 };
   // DDoS : apparition et avancée des piques
@@ -890,8 +895,8 @@ function infoFor(sel) {
     const state = P.tripped && P.autoClear ? 'COUPURE' : P.tripped ? 'DISJONCTÉ' : P.outage > 0 ? 'COUPURE' : P.overload > 0 ? 'SURCHARGE !' : 'OK';
     const acts = [];
     if (P.tripped && !P.autoClear) acts.push({ label: 'RÉARMER', tone: 'danger', run: rearm });
-    if (P.upgrades < CFG.power.maxUpgrades) acts.push({ label: `+${CFG.power.upgrade} W`, sub: `${CFG.power.upgradePrice} $`,
-      disabled: S.money < CFG.power.upgradePrice, run: () => { if (buy(CFG.power.upgradePrice)) { P.upgrades++; P.cap += CFG.power.upgrade; } } });
+    if (P.upgrades < CFG.power.maxUpgrades) acts.push({ label: `+${CFG.power.upgrade} W`, sub: `${fmtN(subPrice())} $`,
+      disabled: S.money < subPrice(), run: () => { if (buy(subPrice())) { P.upgrades++; P.cap += CFG.power.upgrade; save(); } } });
     return [`TABLEAU — ${state}\n${fmtW(P.demand)} / ${fmtW(supply)}\nAbonnement ${P.upgrades}/${CFG.power.maxUpgrades}`, acts];
   }
   if (sel === 'firewall') {
@@ -934,6 +939,8 @@ function updateHud() {
   $('hud-sat').textContent = `${Math.round(S.rep)} %`;
   $('hud-sat').style.color = S.rep < 50 ? '#FF5050' : S.rep < 75 ? '#FFB020' : '#00FFAA';
   if (menuOpen) renderMenu();
+  const canBuy = (!S.expanded && S.money >= CFG.roomPrice) || UPGRADES.some(u => lvl(u.id) < u.max && S.money >= upgCost(u));
+  $('btn-menu').classList.toggle('badge', canBuy);
   $('hud-money').textContent = `${S.money < 0 ? '−' : ''}${fmtN(Math.abs(S.money))} $`;
   $('hud-money').style.color = S.money < 0 ? '#FF4D4D' : '';
   const a = S.arrivedWindow.length / 3, p = S.processedWindow.length / 3;

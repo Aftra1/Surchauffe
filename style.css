@@ -97,3 +97,7 @@ body { display: flex; flex-direction: column; gap: 8px; padding: calc(env(safe-a
 .goal-top span { color: var(--accent-green); font-weight: 800; white-space: nowrap; }
 .goal .bar > div { background: var(--accent-green); }
 .goal small { display: block; margin-top: 5px; color: var(--text-dim); font-size: 11px; }
+
+#btn-menu { position: relative; }
+#btn-menu.badge::after { content: ''; position: absolute; top: -4px; right: -4px; width: 12px; height: 12px; border-radius: 50%; background: var(--accent-green); border: 2px solid var(--room-bg); box-shadow: 0 0 10px var(--accent-green); animation: pulse 1.2s ease-in-out infinite; }
+@keyframes pulse { 50% { transform: scale(1.25); } }
