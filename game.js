@@ -1,17 +1,25 @@
-// SURCHAUFFE — Étape 4 : énergie (tableau électrique, disjoncteur, onduleur, coupure de courant)
+// SURCHAUFFE — Étape 5 : nuit complète (préparation, phases, pauses, bilan et étoiles)
 'use strict';
 
 // ---------- Réglages (faciles à équilibrer) ----------
 const CFG = {
   cols: 6, rows: 9,
   nightSeconds: 180,          // durée réelle d'une nuit (23 h -> 6 h)
-  rateStart: 1.0,             // requêtes / s au début
-  rateEnd: 11.0,              // requêtes / s à la fin (≈ 3 serveurs nécessaires)
+  // Phases de la nuit (fractions de la nuit : 23 h = 0, 6 h = 1) et débit de requêtes au début/à la fin de chacune
+  phases: [
+    { name: 'CALME',  to: 2 / 7,   r0: 1,   r1: 2.5 },  // 23 h → 1 h
+    { name: 'MONTÉE', to: 5 / 7,   r0: 2.5, r1: 8 },    // 1 h → 4 h
+    { name: 'RUSH',   to: 6.5 / 7, r0: 8,   r1: 12 },   // 4 h → 5 h 30
+    { name: 'FIN',    to: 1,       r0: 12,  r1: 5 },    // 5 h 30 → 6 h
+  ],
+  pauseBefore: ['MONTÉE', 'RUSH'], // courte pause (temps arrêté) avant ces phases
+  prepTime: 30,               // s de préparation avant la nuit (temps arrêté)
+  pauseTime: 10,              // s de pause entre deux phases
   travelSpeed: 4,             // cases / s le long des câbles
   request: { process: 0.5, timeout: 8, gain: 1 },
   server: { cores: 2, queue: 6, price: 100 },
   lb: { buffer: 10, rate: 20 }, // file tampon + requêtes envoyées / s
-  startMoney: 100,
+  startMoney: 250,
   repStart: 80, repLoss: 2, repGainEvery: 20, repGain: 0.5,
   heat: {
     ambient: 22,          // °C de la salle
@@ -94,15 +102,21 @@ function newGame() {
     power: { cap: CFG.power.base, upgrades: 0, demand: 0, overload: 0, tripped: false, onUps: false,
              outage: 0, outageDone: false, warned: false, energy: 0, hourAcc: 0 },
     banner: null,           // {txt, life} message en haut de la salle
+    wait: { kind: 'prep', left: CFG.prepTime, label: 'PRÉPARATION' }, // temps arrêté : préparation ou pause
+    phase: 0, pausesDone: [],
+    stats: { crashes: 0, trips: 0, maxTemp: CFG.heat.ambient, earned: 0, bills: 0 },
     build: null,            // case libre visée pour un achat {c, r}
   };
 }
 
 // ---------- Simulation ----------
+function phaseIndex(t = S.t) { const k = t / CFG.nightSeconds; const i = CFG.phases.findIndex(p => k < p.to); return i < 0 ? CFG.phases.length - 1 : i; }
 function currentRate() {
-  const k = Math.min(1, S.t / CFG.nightSeconds);
-  return CFG.rateStart + (CFG.rateEnd - CFG.rateStart) * k * k;
+  const i = phaseIndex(), p = CFG.phases[i], from = i ? CFG.phases[i - 1].to : 0;
+  const k = Math.min(1, Math.max(0, (S.t / CFG.nightSeconds - from) / (p.to - from)));
+  return p.r0 + (p.r1 - p.r0) * k;
 }
+function startPlay() { S.wait = null; S.banner = { txt: `PHASE ${CFG.phases[S.phase].name}`, life: 2 }; }
 
 const serverRuns = sv => sv && !sv.off && sv.crashed <= 0 && !S.power.tripped;
 function freeRoom(sv) { return !serverRuns(sv) ? 0 : CFG.server.queue - sv.queue.length - sv.incoming; }
@@ -144,7 +158,7 @@ const upsCharge = () => S.upses.reduce((a, u) => a + u.charge, 0);
 
 function trip(reason) {
   const P = S.power;
-  P.tripped = true; P.overload = 0;
+  P.tripped = true; P.overload = 0; S.stats.trips++;
   // le site tombe : tout ce qui était en route est perdu (compté, mais la pénalité passe par le temps hors ligne)
   let dropped = S.inbound.length + S.lbBuffer.length + S.outbound.length;
   S.servers.forEach(sv => { if (!sv) return; dropped += sv.cores.length + sv.queue.length; sv.cores = []; sv.queue = []; sv.incoming = 0; });
@@ -195,7 +209,7 @@ function stepPower(dt) {
   const hour = night / 7;
   if (P.hourAcc >= hour) {
     const cost = Math.round(P.energy / P.hourAcc / 1000 * CFG.power.billPerKw);
-    S.money -= cost; P.energy = 0; P.hourAcc -= hour;
+    S.money -= cost; S.stats.bills += cost; P.energy = 0; P.hourAcc -= hour;
     popups.push({ x: panel.c + 1, y: panel.r + 1.3, txt: `-${cost} $ élec.`, life: 1.6, bad: true });
   }
 }
@@ -250,7 +264,27 @@ function pickServer() {
 
 function step(dt) {
   if (!S.running) return;
+  if (S.banner && (S.banner.life -= dt) <= 0) S.banner = null;
+  if (S.wait) {                                // temps arrêté : on peut construire tranquillement
+    S.wait.left -= dt;
+    for (const f of S.fans) f.angle += f.speed * 2 * dt;
+    S.power.demand = computeDemand();
+    if (S.wait.left <= 0) startPlay();
+    return;
+  }
   S.t += dt;
+  // changement de phase (+ pause éventuelle)
+  const ph = phaseIndex();
+  if (ph !== S.phase) {
+    S.phase = ph;
+    const name = CFG.phases[ph].name;
+    if (CFG.pauseBefore.includes(name) && !S.pausesDone.includes(name)) {
+      S.pausesDone.push(name);
+      S.wait = { kind: 'pause', left: CFG.pauseTime, label: `PAUSE — PROCHAINE PHASE : ${name}` };
+      return;
+    }
+    S.banner = { txt: `PHASE ${name}`, life: 2 };
+  }
 
   // 1. Arrivée Internet (rien n'arrive si le site est hors ligne)
   if (S.power.tripped) { S.spawnAcc = 0; S.rep -= CFG.power.offlineRepLoss * dt; }
@@ -300,6 +334,7 @@ function step(dt) {
     if (!sv) return;
     const x = SLOT_COLS[i] + 0.5;
     const t = tempAt(SLOT_COLS[i], SLOT_ROW);
+    if (t > S.stats.maxTemp) S.stats.maxTemp = t;
     if (sv.crashed > 0 || sv.off || S.power.tripped) {
       if (sv.crashed > 0) sv.crashed -= dt;
       for (const q of sv.queue) q.age += dt;
@@ -307,7 +342,7 @@ function step(dt) {
       return;
     }
     if (t >= CFG.heat.crash) {               // arrêt d'urgence
-      sv.crashed = CFG.heat.crashTime;
+      sv.crashed = CFG.heat.crashTime; S.stats.crashes++;
       sv.cores.forEach(() => loseRequest(x, SLOT_ROW));
       sv.cores = [];
       popups.push({ x, y: SLOT_ROW - 0.3, txt: 'SURCHAUFFE !', life: 1.6, bad: true });
@@ -322,7 +357,7 @@ function step(dt) {
     for (const q of sv.cores) { q.left -= dt * speed; q.age += dt; }
     for (const q of sv.cores.filter(q => q.left <= 0)) {
       const fast = q.age <= CFG.request.timeout / 2;
-      S.money += CFG.request.gain * (fast ? 1.5 : 1);
+      S.money += CFG.request.gain * (fast ? 1.5 : 1); S.stats.earned += CFG.request.gain * (fast ? 1.5 : 1);
       S.processed++; sv.processed++;
       S.processedWindow.push(S.t);
       if (fast && ++S.fastCount % CFG.repGainEvery === 0) S.rep = Math.min(100, S.rep + CFG.repGain);
@@ -331,7 +366,6 @@ function step(dt) {
     sv.cores = sv.cores.filter(q => q.left > 0);
   });
 
-  if (S.banner && (S.banner.life -= dt) <= 0) S.banner = null;
 
   // Fenêtres glissantes de 3 s pour la jauge Flux
   const cut = S.t - 3;
@@ -579,13 +613,24 @@ function draw(dt) {
   for (const q of S.inbound) dot(...pointAt(PATH_IN, q.d), C.blue);
   for (const q of S.outbound) dot(...pointAt(PATHS_OUT[q.target], q.d), C.blue);
 
+  // Temps arrêté : carte au centre de la salle
+  if (S.wait) {
+    ctx.fillStyle = 'rgba(5,7,15,0.35)'; ctx.fillRect(0, 0, r.width, r.height);
+    const bw = Math.min(r.width - 24, k(330)), bh = k(64), bx = (r.width - bw) / 2, by = Y(1) + k(30);
+    ctx.fillStyle = 'rgba(13,19,38,0.94)'; ctx.strokeStyle = C.cyan; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, k(10)); ctx.fill(); ctx.stroke();
+    label(S.wait.label, r.width / 2, by + k(22), C.cyan, k(11));
+    label(S.wait.kind === 'prep' ? 'Le temps est arrêté : installe ton matériel.' : 'Le temps est arrêté : réorganise ta salle.', r.width / 2, by + k(44), '#9FB6DA', k(8.5), 1, false);
+    $('btn-go').style.top = `${Math.round(by + bh + k(12))}px`;
+  }
+
   // Salle plongée dans le noir quand il n'y a plus de courant
   if (S.power.tripped || (S.power.outage > 0 && !S.power.onUps)) {
     ctx.fillStyle = 'rgba(2,3,8,0.45)'; ctx.fillRect(0, 0, r.width, r.height);
   }
   // Bandeau d'alerte en haut de la salle
   const msg = S.power.tripped && !S.banner ? { txt: 'DISJONCTÉ — TOUCHEZ LE TABLEAU ÉLECTRIQUE', bad: true } : S.banner;
-  if (msg) {
+  if (msg && !S.wait) {
     const bw = Math.min(r.width - 16, k(340)), bx = (r.width - bw) / 2, by = Y(0) + k(70);
     ctx.fillStyle = msg.bad ? 'rgba(60,8,16,0.92)' : 'rgba(6,40,30,0.92)';
     ctx.strokeStyle = msg.bad ? C.red : C.green; ctx.lineWidth = 1.5;
@@ -687,6 +732,10 @@ function updateHud() {
   const minutes = Math.min(1, S.t / CFG.nightSeconds) * 7 * 60;
   const h = (23 + Math.floor(minutes / 60)) % 24, m = Math.floor(minutes % 60);
   $('hud-time').textContent = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+  $('hud-phase').textContent = S.wait ? (S.wait.kind === 'prep' ? 'PRÉPA' : 'PAUSE') : CFG.phases[S.phase].name;
+  const go = $('btn-go');
+  go.hidden = !S.wait || !S.running;
+  if (S.wait) go.textContent = `${S.wait.kind === 'prep' ? 'LANCER LA NUIT' : 'REPRENDRE'} · ${Math.ceil(S.wait.left)} s`;
   $('hud-rep').textContent = `${Math.round(S.rep)} %`;
   $('hud-rep').style.color = S.rep < 30 ? '#FF5050' : S.rep < 60 ? '#FFB020' : '#CFE8FF';
   $('hud-money').textContent = `${Math.floor(S.money)} $`;
@@ -743,15 +792,31 @@ canvas.addEventListener('pointerdown', e => {
 $('btn-thermal').addEventListener('click', () => { S.thermal = !S.thermal; $('btn-thermal').classList.toggle('on', S.thermal); });
 
 // ---------- Début / fin ----------
+// Étoiles : 1 = tenir jusqu'à 6 h · 2 = finir à 85 % de réputation ou plus · 3 = aucune surchauffe ni disjoncteur
+const STAR_RULES = ['Tenir jusqu\'à 6 h', 'Réputation ≥ 85 %', 'Aucune surchauffe ni disjoncteur'];
+function loadBest() { try { return JSON.parse(localStorage.getItem('surchauffe-best')) || {}; } catch { return {}; } }
+function saveBest(b) { try { localStorage.setItem('surchauffe-best', JSON.stringify(b)); } catch {} }
+
 function endGame(won) {
-  S.running = false;
+  S.running = false; S.wait = null;
+  const got = [won, won && S.rep >= 85, won && S.stats.crashes === 0 && S.stats.trips === 0];
+  const stars = got.filter(Boolean).length;
+  const best = loadBest(), record = stars > (best.stars || 0) || (stars === (best.stars || 0) && S.processed > (best.processed || 0));
+  if (record) saveBest({ stars, processed: S.processed, rep: Math.round(S.rep) });
   $('ov-title').textContent = won ? '6:00 — NUIT TENUE' : 'RÉPUTATION À 0 %';
+  $('ov-stars').innerHTML = got.map(g => `<img src="assets/sprites/etoile-${g ? 'pleine' : 'vide'}.svg" alt="">`).join('');
+  $('ov-stars').hidden = false;
+  $('ov-goals').innerHTML = got.map((g, i) => `<li class="${g ? 'ok' : ''}">${g ? '✓' : '✗'} ${STAR_RULES[i]}</li>`).join('');
+  $('ov-goals').hidden = false;
   $('ov-text').textContent =
-    `Requêtes traitées : ${S.processed}\nRequêtes perdues : ${S.lost}\nArgent : ${Math.floor(S.money)} $\nRéputation : ${Math.round(S.rep)} %`;
+    `Traitées ${S.processed} · perdues ${S.lost}\nGagné ${Math.round(S.stats.earned)} $ · facture ${S.stats.bills} $\n` +
+    `Surchauffes ${S.stats.crashes} · disj. ${S.stats.trips} · ${Math.round(S.stats.maxTemp)} °C max` +
+    (record ? '\n★ NOUVEAU RECORD ★' : best.stars !== undefined ? `\nRecord : ${best.stars} étoile(s), ${best.processed} requêtes` : '');
   $('ov-btn').textContent = 'REJOUER';
   $('overlay').classList.remove('hidden');
 }
 $('ov-btn').addEventListener('click', () => { const th = S.thermal; newGame(); S.thermal = th; $('overlay').classList.add('hidden'); });
+$('btn-go').addEventListener('click', () => { if (S.wait) startPlay(); });
 
 // ---------- Boucle ----------
 let last = performance.now();

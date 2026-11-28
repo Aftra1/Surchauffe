@@ -13,11 +13,11 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=8">
+<link rel="stylesheet" href="style.css?v=10">
 </head>
 <body>
   <header id="hud">
-    <div class="stat"><span class="lbl">HEURE</span><span id="hud-time">23:00</span></div>
+    <div class="stat"><span class="lbl">HEURE · <b id="hud-phase">PRÉPA</b></span><span id="hud-time">23:00</span></div>
     <div class="stat"><span class="lbl">RÉPUTATION</span><span id="hud-rep">80 %</span></div>
     <div class="stat"><span class="lbl">ARGENT</span><span id="hud-money">0 $</span></div>
   </header>
@@ -29,21 +29,24 @@
     </div>
     <button id="btn-thermal" aria-label="Vue thermique"><img src="assets/sprites/thermique.svg" alt=""></button>
   </div>
-  <main id="stage"><canvas id="game"></canvas></main>
+  <main id="stage"><canvas id="game"></canvas><button id="btn-go" hidden>LANCER LA NUIT</button></main>
   <footer id="info"><div id="info-text"></div><div id="info-actions"></div></footer>
 
   <div id="overlay" class="hidden">
     <div class="panel">
       <h1 id="ov-title">SURCHAUFFE</h1>
-      <p id="ov-text">Admin de nuit. Fais passer les requêtes avant qu&#39;elles expirent.
-Achète des serveurs, règle le load balancer
-installe des ventilateurs avant que ça chauffe
-et surveille l'électricité : coupure prévue vers 3 h…</p>
+      <div id="ov-stars" hidden></div>
+      <ul id="ov-goals" hidden></ul>
+      <p id="ov-text">Tu es l'admin de nuit, de 23 h à 6 h.
+Achète des serveurs, règle le load balancer, installe des ventilateurs
+et surveille l'électricité : coupure vers 3 h…
+
+30 s de préparation avant la nuit, puis calme → montée → rush.</p>
       <button id="ov-btn">COMMENCER LA NUIT</button>
     </div>
   </div>
 
-  <script src="game.js?v=8"></script>
+  <script src="game.js?v=10"></script>
   <script>
     if ('serviceWorker' in navigator) {
       // Quand une nouvelle version du jeu est installée, on recharge une fois pour l'utiliser en entier
