@@ -32,7 +32,7 @@ const CFG = {
   fan: { price: 30, cool: [0, 1, 2, 3], filterPrice: 20 }, // °C/s retirés sur la zone 3×3 par vitesse · filtre à poussière
   power: {
     base: 1000,            // W fournis par l'arrivée secteur au départ
-    upgrade: 500, upgradePrice: 150, upgradeGrowth: 1.8, maxUpgrades: 10,  // augmenter l'abonnement (prix ×1,8 par palier)
+    upgrade: 500, upgradePrice: 150, upgradeGrowth: 1.8, maxUpgrades: 30,  // augmenter l'abonnement (prix ×1,8 par palier, puis ×1,3 après le 10e)
     server: [150, 300],    // W d'un serveur à 2 cœurs : à vide / à pleine charge
     lb: 100,               // W du load balancer
     fan: [0, 30, 60, 100], // W d'un ventilateur selon sa vitesse
@@ -360,7 +360,7 @@ const capacity = () => S.servers.reduce((a, sv) => a + (sv && !sv.off ? coresN()
 const peakLoad = extra => (S.users + extra) / CFG.users.perReq * 1.2;
 const contractUsers = () => (S.contract && S.contract.state === 'active' ? S.contract.extra : 0);
 
-const subPrice = () => Math.round(CFG.power.upgradePrice * Math.pow(CFG.power.upgradeGrowth, S.power.upgrades));
+const subPrice = () => { const n = S.power.upgrades; return Math.round(CFG.power.upgradePrice * Math.pow(CFG.power.upgradeGrowth, Math.min(n, 10)) * Math.pow(1.3, Math.max(0, n - 10))); };
 
 // Types de requêtes : débloqués selon le nombre de clients (poids = part du trafic)
 const REQ = {
@@ -622,6 +622,7 @@ const GEAR = {
   switch:  { name: 'Switch réseau',     code: 'SW',  color: '#3BA0FF', price: 1500, growth: 1.6, power: 40, users: 600, desc: '+30 requêtes/s de débit entre le load balancer et les serveurs.' },
   storage: { name: 'Baie de stockage',  code: 'HDD', color: '#B98CFF', price: 2500, growth: 1.5, power: 30, users: 200, desc: 'Place pour les données de tes clients (base de données). Pleine = BDD 2× moins rentables.' },
   backup:  { name: 'Sauvegarde',        code: 'BAK', color: '#00FFAA', price: 4000, growth: 3,   power: 50, users: 300, desc: 'Quand un serveur plante ou tombe en panne, ses requêtes repartent au load balancer.' },
+  subpanel: { name: 'Tableau annexe',   code: 'TAB', color: '#FFB020', price: 20000, growth: 1.8, power: 0, users: 0, desc: 'Un 2e arrivée électrique : +3 000 W d\'abonnement en plus du tableau principal.' },
   genset:  { name: 'Groupe électrogène', code: 'GEN', color: '#FFB020', price: 3000, growth: 2,  power: 0,  users: 150, desc: 'Donne 1 500 W pendant les coupures, tant qu\'il a du carburant.' },
 };
 const gearOf = k => (S.gear || []).filter(g => g.kind === k);
@@ -653,7 +654,8 @@ function computeDemand() {
   for (const g of S.gear || []) w += GEAR[g.kind].power;
   return w;
 }
-const supplyNow = () => Math.round((S.power.outage > 0 ? 0 : S.power.cap) + solarW() + gensetW());   // le solaire marche même pendant une coupure
+const annexW = () => 3000 * gearOf('subpanel').length;
+const supplyNow = () => Math.round((S.power.outage > 0 ? 0 : S.power.cap + annexW()) + solarW() + gensetW());   // le solaire marche même pendant une coupure
 const upsCharge = () => S.upses.reduce((a, u) => a + u.charge, 0);
 
 function trip(reason, auto = false) {
@@ -1446,7 +1448,7 @@ function infoFor(sel) {
     if (P.upgrades < CFG.power.maxUpgrades) acts.push({ label: `+${CFG.power.upgrade} W`, sub: `${fmtN(subPrice())} $`,
       disabled: S.money < subPrice(), run: () => { if (buy(subPrice())) { P.upgrades++; P.cap += CFG.power.upgrade; save(); } } });
     if (S.solars.length) acts.push(solarToggle());
-    return [`TABLEAU — ${state}\n${fmtW(P.demand)} / ${fmtW(supply)}${S.solars.length ? ` (dont ${fmtW(solarW())} solaire)` : ''}\nAbonnement ${P.upgrades}/${CFG.power.maxUpgrades}${offPeak() ? ' · HEURES CREUSES (−50 %)' : ''}`, acts];
+    return [`TABLEAU — ${state}\n${fmtW(P.demand)} / ${fmtW(supply)}${S.solars.length ? ` (dont ${fmtW(solarW())} solaire)` : ''}${annexW() ? ` (dont ${fmtW(annexW())} annexes)` : ''}\nAbonnement ${P.upgrades}/${CFG.power.maxUpgrades}${offPeak() ? ' · HEURES CREUSES (−50 %)' : ''}`, acts];
   }
   if (sel === 'dc') {
     if (!S.dc) {
@@ -1513,6 +1515,7 @@ function infoFor(sel) {
     if (sel.kind === 'storage') txt = `STOCKAGE — ${fmtN(storageNeed())} / ${fmtN(storageCap())} Go\n${storageFull() ? 'PLEIN : les BDD rapportent 2× moins !' : 'Assez de place pour tes clients'}\nAjoute des baies quand tes clients grandissent`;
     if (sel.kind === 'genset') { txt = `GROUPE ÉLECTROGÈNE — carburant ${Math.round(sel.fuel || 0)} %\n${S.power.outage > 0 && sel.fuel > 0 ? 'EN MARCHE : +1 500 W' : 'Démarre tout seul en cas de coupure'}\n100 % = 100 s de courant`;
       if ((sel.fuel || 0) < 100) acts.push({ label: 'PLEIN', sub: '200 $', disabled: S.money < 200, run: () => { if (buy(200)) sel.fuel = 100; } }); }
+    if (sel.kind === 'subpanel') txt = `TABLEAU ANNEXE — +3 000 W\nTotal disponible : ${fmtW(supplyNow())}\n(coupé lui aussi pendant une coupure de courant)`;
     if (sel.kind === 'backup') txt = `SAUVEGARDE — ${fmtN(S.stats.saved || 0)} requêtes sauvées\nQuand un serveur plante ou tombe en panne,\nses requêtes repartent au load balancer`;
     acts.push({ label: 'VENDRE', sub: `+${fmtN(sel.paid * CFG.sellRatio)} $`, tone: 'ghost', run: () => sell(S.gear, sel, sel.paid) });
     return [txt, acts];
