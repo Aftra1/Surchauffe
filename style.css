@@ -198,3 +198,12 @@ body { display: flex; flex-direction: column; gap: 8px; padding: calc(env(safe-a
 .perk button { flex: none; font: inherit; font-size: 11px; font-weight: 800; color: var(--room-bg); background: var(--accent-violet); border: 0; border-radius: 8px; padding: 6px 10px; }
 .perk button:disabled { opacity: .35; }
 .perk.own b { color: var(--accent-violet); } .perk span { color: var(--accent-violet); font-weight: 800; }
+
+.goal.daily { border-color: rgba(0,220,255,.45); }
+.goal.daily > .goal-top span { color: var(--accent-cyan); font-size: 10.5px; }
+.mission { margin-top: 8px; }
+.mission small { color: var(--text); font-size: 11.5px; }
+.mission .goal-top span { color: var(--accent-green); font-size: 11px; font-weight: 800; }
+.mission .bar { margin-top: 4px; }
+.mission.done small { color: var(--accent-green); }
+.mission.done .bar > div { background: var(--accent-green); }

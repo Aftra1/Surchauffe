@@ -111,9 +111,36 @@ const ACH = [
   { id: 'ipo',     name: 'Coté en bourse',       txt: 'Entrer en bourse une première fois',       ok: () => META.ipos >= 1 },
   { id: 'sh10',    name: 'Actionnaire',          txt: 'Posséder 10 actions',                      ok: () => META.shares >= 10 },
 ];
+// ---------- Missions du jour (renouvelées chaque jour réel, elles avancent aussi hors ligne) ----------
+const upgTotal = () => Object.values(S.upg).reduce((a, b) => a + b, 0);
+const MISSIONS = [
+  { id: 'proc',  txt: n => `Traiter ${fmtN(n)} requêtes`,               stat: () => S.processed,               goal: () => Math.max(300, Math.round(currentRate() * 900 / 50) * 50) },
+  { id: 'earn',  txt: n => `Gagner ${fmtN(n)} $`,                        stat: () => S.stats.earned,            goal: () => Math.max(500, Math.round(gainPerReq() * currentRate() * 1200 / 100) * 100) },
+  { id: 'ddos',  txt: n => `Bloquer ${n} attaques DDoS`,                 stat: () => S.stats.ddosBlocked,       goal: () => 8,  ok: () => S.firewall },
+  { id: 'cool',  txt: n => `Tenir ${n} min de jeu sans surchauffe`,      stat: () => Math.floor((S.t - (S.lastCrash || 0)) / 60), goal: () => 15, best: true },
+  { id: 'fix',   txt: n => `Entretenir ou réparer ${n} serveurs`,        stat: () => S.stats.repairs || 0,      goal: () => 2,  ok: () => S.t > 1800 },
+  { id: 'upg',   txt: n => `Acheter ${n} améliorations`,                 stat: upgTotal,                        goal: () => 2,  ok: () => UPGRADES.some(u => lvl(u.id) < u.max) },
+  { id: 'cache', txt: n => `Servir ${fmtN(n)} réponses depuis le cache`, stat: () => S.stats.cacheHits || 0,    goal: () => 500, ok: () => S.caches.length },
+  { id: 'ctr',   txt: n => `Réussir ${n} contrat`,                       stat: () => S.stats.contractsDone || 0, goal: () => 1, ok: () => S.users >= CONTRACT.minUsers },
+];
+const today = () => { const d = new Date(); return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`; };
+const missionVal = m => { const M = MISSIONS.find(x => x.id === m.id); return M.best ? M.stat() : M.stat() - m.base; };
+function stepDaily() {
+  if (!S.daily || S.daily.date !== today()) {
+    const pool = MISSIONS.filter(m => !m.ok || m.ok()).sort(() => Math.random() - 0.5).slice(0, 3);
+    S.daily = { date: today(), list: pool.map(m => ({ id: m.id, base: m.best ? 0 : m.stat(), goal: m.goal(), done: false,
+      reward: Math.max(300, Math.round(gainPerReq() * currentRate() * 600 / 50) * 50) })) };
+    if (S.started && S.t > 60) S.banner = { txt: '3 NOUVELLES MISSIONS DU JOUR (MENU → OBJECTIFS)', life: 3.5 };
+  }
+  for (const m of S.daily.list) if (!m.done && missionVal(m) >= m.goal) {
+    m.done = true; S.money += m.reward; S.stats.earned += m.reward; S.stats.missions = (S.stats.missions || 0) + 1;
+    S.banner = { txt: `MISSION ACCOMPLIE : +${fmtN(m.reward)} $`, life: 3 }; sfx('goal');
+  }
+}
 let achAcc = 0;
 function checkAch(dt) {
   if ((achAcc += dt) < 1) return; achAcc = 0;
+  stepDaily();
   for (const a of ACH) {
     if (META.ach.includes(a.id) || !a.ok()) continue;
     META.ach.push(a.id); saveMeta(); S.newAch = true;
@@ -163,7 +190,6 @@ const upsPrice = () => Math.round(CFG.power.ups.price * Math.pow(CFG.priceGrowth
 // Objectifs : guident la progression, récompense en $ versée automatiquement
 const srvCount = () => S.servers.filter(Boolean).length;
 const maxLevel = () => Math.max(...S.servers.map(sv => (sv && sv.level) || 0));
-const upgTotal = () => Object.values(S.upg).reduce((a, b) => a + b, 0);
 const GOALS = [
   { id: 'c40',    txt: 'Atteindre 40 clients',              cur: () => S.users,        goal: 40,      reward: 100 },
   { id: 'fan1',   txt: 'Installer un ventilateur',          cur: () => S.fans.length,  goal: 1,       reward: 50 },
@@ -713,7 +739,7 @@ function step(dt) {
     if (lvl('throttle')) { if (t >= CFG.heat.crash - 5) { if (!sv.throttled) S.stats.throttles = (S.stats.throttles || 0) + 1; sv.throttled = true; } else if (t < CFG.heat.crash - 15) sv.throttled = false; }
     else sv.throttled = false;
     if (t >= CFG.heat.crash) {               // arrêt d'urgence
-      sv.crashed = CFG.heat.crashTime; S.stats.crashes++; sfx('crash');
+      sv.crashed = CFG.heat.crashTime; S.stats.crashes++; S.lastCrash = S.t; sfx('crash');
       sv.cores.forEach(() => loseRequest(x, y));
       sv.cores = [];
       popups.push({ x, y: y - 0.3, txt: 'SURCHAUFFE !', life: 1.6, bad: true });
@@ -1365,7 +1391,12 @@ function renderMenu() {
       (ok ? `<button data-ipo="1" class="ipo-btn">${ipoArmed > Date.now() ? 'TOUCHE ENCORE : TOUT RECOMMENCER' : `ENTRER EN BOURSE (+${gain})`}</button>` : '') + `</div>`;
     const shop = META.shares > 0 || META.perks.length ? `<div class="goal shop"><div class="goal-top"><b>Boutique d'actions</b><span>${META.points} point(s)</span></div><small>Chaque action gagnée en bourse donne 1 point. Les bonus achetés s'appliquent à chaque nouvelle partie (le bonus des actions reste).</small>` +
       PERKS.map(pk => { const own = hasPerk(pk.id); return `<div class="perk${own ? ' own' : ''}"><div><b>${pk.name}</b><small>${pk.txt}</small></div>${own ? '<span>✓</span>' : `<button data-perk="${pk.id}" ${META.points < pk.cost ? 'disabled' : ''}>${pk.cost} pt</button>`}</div>`; }).join('') + `</div>` : '';
-    html = ipo + shop + `<p class="opt">${S.goalsDone.length} / ${GOALS.length} objectifs atteints</p>` + open.map(g => {
+    const dl = S.daily ? S.daily.list : [];
+    const now = new Date(), mid = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1), left = Math.max(0, mid - now) / 1000;
+    const daily = `<div class="goal daily"><div class="goal-top"><b>Missions du jour</b><span>${dl.filter(m => m.done).length}/${dl.length} · nouvelles dans ${fmtDur(left)}</span></div>` +
+      dl.map(m => { const M = MISSIONS.find(x => x.id === m.id), v = Math.min(m.goal, missionVal(m));
+        return `<div class="mission${m.done ? ' done' : ''}"><div class="goal-top"><small>${m.done ? '✓ ' : ''}${M.txt(m.goal)}</small><span>+${fmtN(m.reward)} $</span></div><div class="bar"><div style="width:${(v / m.goal * 100).toFixed(1)}%"></div></div></div>`; }).join('') + `</div>`;
+    html = daily + ipo + shop + `<p class="opt">${S.goalsDone.length} / ${GOALS.length} objectifs atteints</p>` + open.map(g => {
       const pct = Math.min(100, g.cur() / g.goal * 100);
       return `<div class="goal"><div class="goal-top"><b>${g.txt}</b><span>+${fmtN(g.reward)} $</span></div><div class="bar"><div style="width:${pct.toFixed(1)}%"></div></div>` +
         `<small>${fmtN(Math.min(g.cur(), g.goal))} / ${fmtN(g.goal)}</small></div>`;
@@ -1396,7 +1427,7 @@ function renderMenu() {
       ['Jour', dayNumber()], ['Objectifs', `${S.goalsDone.length}/${GOALS.length}`], ['Actions (bourse)', `${META.shares} · ${META.ipos} entrée(s)`], ['Clients', fmtN(S.users)], ['Record de clients', fmtN(st.maxUsers)],
       ['Satisfaction', Math.round(S.rep) + ' %'], ['Requêtes traitées', fmtN(S.processed)], ['Requêtes perdues', fmtN(S.lost)],
       ['Argent gagné', fmtN(st.earned) + ' $'], ['Factures d\'électricité', fmtN(st.bills) + ' $'],
-      ['Surchauffes', st.crashes], ['Pannes (usure)', st.breakdowns || 0], ['Bridages (chaleur)', st.throttles || 0], ['Réparations', st.repairs || 0], ['Disjoncteur sauté', st.trips], ['Température max', Math.round(st.maxTemp) + ' °C'],
+      ['Surchauffes', st.crashes], ['Pannes (usure)', st.breakdowns || 0], ['Bridages (chaleur)', st.throttles || 0], ['Réparations', st.repairs || 0], ['Missions du jour réussies', st.missions || 0], ['Disjoncteur sauté', st.trips], ['Température max', Math.round(st.maxTemp) + ' °C'],
       ['Attaques bloquées', `${st.ddosBlocked}/${st.ddosTotal}`],
     ];
     html = chartSVG() + `<table>${rows.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</table>`;
@@ -1515,7 +1546,7 @@ function serialize() {
     v: 1, savedAt: Date.now(), t: S.t, money: S.money, users: S.users, rep: S.rep, mode: S.mode, upg: S.upg,
     processed: S.processed, lost: S.lost, stats: S.stats, nextEvent: S.nextEvent, firewall: S.firewall,
     viral: S.viral, heatwave: S.heatwave, expanded: S.expanded, goalsDone: S.goalsDone, contract: S.contract, nextContract: S.nextContract, hist: S.hist, tuto: S.tuto,
-    servers: S.servers.map(sv => sv && { off: sv.off, processed: sv.processed, crashed: sv.crashed, level: sv.level || 1, kind: sv.kind || 'std', wear: Math.round((sv.wear || 0) * 100) / 100, broken: !!sv.broken, brokenFor: sv.brokenFor || 0 }), wearSeen: !!S.wearSeen, dbHint: !!S.dbHint, lastTrip: S.lastTrip || 0, typesSeen: S.typesSeen || [],
+    servers: S.servers.map(sv => sv && { off: sv.off, processed: sv.processed, crashed: sv.crashed, level: sv.level || 1, kind: sv.kind || 'std', wear: Math.round((sv.wear || 0) * 100) / 100, broken: !!sv.broken, brokenFor: sv.brokenFor || 0 }), wearSeen: !!S.wearSeen, dbHint: !!S.dbHint, daily: S.daily || null, lastCrash: S.lastCrash || 0, lastTrip: S.lastTrip || 0, typesSeen: S.typesSeen || [],
     fans: S.fans.map(f => ({ c: f.c, r: f.r, speed: f.speed, filter: !!f.filter, blocked: !!f.blocked, paid: f.paid })),
     upses: S.upses.map(u => ({ c: u.c, r: u.r, charge: u.charge, paid: u.paid })),
     acs: S.acs.map(a => ({ c: a.c, r: a.r, on: a.on, paid: a.paid })), solars: S.solars.map(o => ({ c: o.c, r: o.r, paid: o.paid })), caches: S.caches.map(o => ({ c: o.c, r: o.r, paid: o.paid })),
@@ -1530,7 +1561,7 @@ function load() {
   newGame();
   Object.assign(S, { t: d.t, money: d.money, users: d.users, rep: d.rep, mode: d.mode, upg: d.upg || {}, processed: d.processed, lost: d.lost,
     stats: { ...S.stats, ...d.stats }, nextEvent: d.nextEvent, firewall: d.firewall, viral: d.viral || 0, heatwave: d.heatwave || 0,
-    expanded: !!d.expanded, goalsDone: d.goalsDone || [], contract: d.contract || null, nextContract: d.nextContract || CONTRACT.first, hist: d.hist || [], tuto: d.tuto == null ? 99 : d.tuto, typesSeen: d.typesSeen || [], wearSeen: !!d.wearSeen, dbHint: !!d.dbHint, lastTrip: d.lastTrip || 0 });
+    expanded: !!d.expanded, goalsDone: d.goalsDone || [], contract: d.contract || null, nextContract: d.nextContract || CONTRACT.first, hist: d.hist || [], tuto: d.tuto == null ? 99 : d.tuto, typesSeen: d.typesSeen || [], wearSeen: !!d.wearSeen, dbHint: !!d.dbHint, daily: d.daily || null, lastCrash: d.lastCrash || 0, lastTrip: d.lastTrip || 0 });
   S.servers = d.servers.map(x => x && Object.assign(newServer(), x));
   while (S.servers.length < SLOTS.length) S.servers.push(null);
   S.fans = d.fans.map(f => ({ kind: 'fan', angle: 0, ...f }));
