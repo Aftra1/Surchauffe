@@ -16,6 +16,7 @@ Settings → Pages → Source : *Deploy from a branch* → `main` / `(root)` →
 - [x] Étape 3 — chaleur + ventilateurs
 - [x] Étape 4 — énergie + PSU + onduleur
 - [x] Étape 5 — nuit complète + étoiles
+- [x] Étape 6 — événements (pic viral, DDoS, ventilateur bouché, canicule) + mini-jeux
 
 Tous les réglages d'équilibrage sont en haut de `game.js` (objet `CFG`).
 À chaque mise à jour, change `VERSION` dans `sw.js`.

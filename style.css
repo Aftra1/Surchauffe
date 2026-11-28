@@ -30,7 +30,7 @@ body { display: flex; flex-direction: column; gap: 8px; padding: calc(env(safe-a
 
 /* Salle */
 #stage { flex: 1; min-height: 0; position: relative; border-radius: 14px; overflow: hidden; border: 1px solid #1B2648; }
-#game { position: absolute; inset: 0; width: 100%; height: 100%; }
+#game { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
 
 /* Panneau d'info */
 #info { flex: none; height: 84px; overflow: hidden; display: flex; gap: 10px; align-items: center; padding: 8px 8px 8px 12px; background: var(--chassis-dark); border: 1px solid #1B2648; border-left: 3px solid var(--accent-violet); border-radius: 10px; font-size: 12px; line-height: 1.55; color: #9FB6DA; white-space: pre-line; }

@@ -1,11 +1,12 @@
 // Service worker : permet de jouer hors ligne.
 // Change VERSION à chaque mise à jour pour forcer le téléphone à recharger les fichiers.
-const VERSION = 'surchauffe-v10';
+const VERSION = 'surchauffe-v12';
 const FILES = ['./', 'index.html', 'style.css', 'game.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png',
   'assets/sprites/serveur.svg', 'assets/sprites/loadbalancer.svg', 'assets/sprites/internet.svg', 'assets/sprites/emplacement.svg', 'assets/sprites/dalle.svg',
   'assets/sprites/ventilateur.svg', 'assets/sprites/helice.svg', 'assets/sprites/thermique.svg',
   'assets/sprites/tableau.svg', 'assets/sprites/onduleur.svg',
-  'assets/sprites/etoile-pleine.svg', 'assets/sprites/etoile-vide.svg'];
+  'assets/sprites/etoile-pleine.svg', 'assets/sprites/etoile-vide.svg',
+  'assets/sprites/requete-malveillante.svg', 'assets/sprites/poussiere.svg'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(VERSION).then(c => c.addAll(FILES)));
