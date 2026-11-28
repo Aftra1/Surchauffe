@@ -288,3 +288,9 @@ table.ranks td { padding: 5px 3px; border-top: 1px solid #1B2648; } table.ranks 
 #menu-body td.warn, #world-body td.warn { color: var(--accent-red); }
 #menu-body td.okc, #world-body td.okc { color: var(--accent-green); }
 #world-body .review { font-size: 11px; color: var(--accent-amber); margin-top: 6px; }
+#world-body .org { margin-top: 8px; display: flex; flex-direction: column; align-items: center; gap: 6px; }
+#world-body .org-ceo { font-size: 11px; font-weight: 800; color: var(--room-bg); background: var(--accent-violet); border-radius: 8px; padding: 6px 12px; text-align: center; }
+#world-body .org-ceo small { color: var(--room-bg); font-weight: 600; }
+#world-body .org-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; }
+#world-body .org-row span { font-size: 10px; color: var(--text); border: 1px solid #3B5088; border-radius: 6px; padding: 3px 6px; }
+#world-body .col2 { display: flex; flex-direction: column; gap: 4px; }
