@@ -70,6 +70,12 @@ const UPGRADES = [
   { id: 'breaker',   name: 'Disjoncteur intelligent', desc: 'Se réarme tout seul 8 s après avoir sauté',    max: 1,  cost: 600,  growth: 1 },
   { id: 'tech',      name: 'Technicien',         desc: 'Nettoie tout seul un ventilateur bouché (20 s, puis 10 s)', max: 2,  cost: 900,  growth: 3 },
 ];
+// Prestige : actions gagnées en entrant en bourse, permanentes (gardées d'une partie à l'autre)
+const META = (() => { try { return { shares: 0, ipos: 0, ...JSON.parse(localStorage.getItem('surchauffe-meta') || '{}') }; } catch { return { shares: 0, ipos: 0 }; } })();
+const saveMeta = () => { try { localStorage.setItem('surchauffe-meta', JSON.stringify(META)); } catch {} };
+const IPO_MIN = 2000;
+const sharesFor = maxUsers => Math.floor(Math.sqrt(maxUsers / 200));
+const shareMoney = () => 1 + 0.1 * META.shares, shareUsers = () => 1 + 0.05 * META.shares;
 const lvl = id => (S.upg && S.upg[id]) || 0;
 const upgCost = u => Math.round(u.cost * Math.pow(u.growth, lvl(u.id)));
 const coresN = () => CFG.server.cores + lvl('cores');
@@ -77,7 +83,7 @@ const queueN = () => CFG.server.queue + 2 * lvl('queue');
 const processT = () => CFG.request.process * Math.pow(0.9, lvl('speed'));
 const lbBufferN = () => CFG.lb.buffer + 5 * lvl('lbcap');
 const lbRateN = () => CFG.lb.rate + 10 * lvl('lbcap');
-const gainPerReq = () => CFG.request.gain + 0.2 * lvl('premium');
+const gainPerReq = () => (CFG.request.gain + 0.2 * lvl('premium')) * shareMoney();
 const coolMult = () => Math.pow(1.25, lvl('cooling'));
 const fanPrice = () => Math.round(CFG.fan.price * Math.pow(CFG.priceGrowth.fan, S.fans.length));
 const upsPrice = () => Math.round(CFG.power.ups.price * Math.pow(CFG.priceGrowth.ups, S.upses.length));
@@ -238,7 +244,7 @@ const levelCost = sv => Math.round(CFG.serverLevel.cost * Math.pow(CFG.serverLev
 function newGame() {
   S = {
     t: 0, running: true, spawnAcc: 0, lbAcc: 0, rrIndex: 0, mode: 0,
-    rep: 100, money: CFG.startMoney, users: CFG.users.start, usersHist: [],
+    rep: 100, money: CFG.startMoney + 100 * META.shares, users: CFG.users.start, usersHist: [],
     processed: 0, lost: 0,
     arrivedWindow: [], processedWindow: [],
     inbound: [], lbBuffer: [], outbound: [],
@@ -582,7 +588,7 @@ function step(dt) {
       S.money += g; S.stats.earned += g;
       S.processed++; sv.processed++;
       S.processedWindow.push(S.t);
-      const U = CFG.users, mk = Math.pow(1.15, lvl('marketing'));
+      const U = CFG.users, mk = Math.pow(1.15, lvl('marketing')) * shareUsers();
       S.users += (fast ? U.gainFast : U.gainSlow) * mk;
       S.rep += ((fast ? 100 : 60) - S.rep) * 0.02;
       if (Math.random() < 0.3) popups.push({ x, y: y - 0.1, txt: `+${g.toFixed(g % 1 ? 2 : 0).replace('.', ',')} $`, life: 0.7 });
@@ -1073,7 +1079,7 @@ function cleanFan(f) {
 $('btn-thermal').addEventListener('click', () => { S.thermal = !S.thermal; $('btn-thermal').classList.toggle('on', S.thermal); });
 
 // ---------- Menu : améliorations, statistiques, options ----------
-let menuOpen = false, menuTab = 'upg', resetArmed = 0;
+let menuOpen = false, menuTab = 'upg', resetArmed = 0, ipoArmed = 0;
 function renderMenu() {
   document.querySelectorAll('#menu-tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === menuTab));
   let html = '';
@@ -1086,7 +1092,12 @@ function renderMenu() {
     }).join('');
   } else if (menuTab === 'goals') {
     const open = GOALS.filter(g => !S.goalsDone.includes(g.id)).slice(0, 4);
-    html = `<p class="opt">${S.goalsDone.length} / ${GOALS.length} objectifs atteints</p>` + open.map(g => {
+    const gain = sharesFor(S.stats.maxUsers), ok = S.stats.maxUsers >= IPO_MIN && gain > 0;
+    const ipo = `<div class="goal ipo"><div class="goal-top"><b>Entrée en bourse</b><span>${META.shares} action(s)</span></div>` +
+      `<small>Revends l'entreprise et recommence avec des actions permanentes : +10 % d'argent et +5 % de clients par action, +100 $ au départ.<br>` +
+      (ok ? `Tu recevrais <b>${gain} action(s)</b> (record ${fmtN(S.stats.maxUsers)} clients).` : `Disponible à ${fmtN(IPO_MIN)} clients (record actuel : ${fmtN(S.stats.maxUsers)}).`) + `</small>` +
+      (ok ? `<button data-ipo="1" class="ipo-btn">${ipoArmed > Date.now() ? 'TOUCHE ENCORE : TOUT RECOMMENCER' : `ENTRER EN BOURSE (+${gain})`}</button>` : '') + `</div>`;
+    html = ipo + `<p class="opt">${S.goalsDone.length} / ${GOALS.length} objectifs atteints</p>` + open.map(g => {
       const pct = Math.min(100, g.cur() / g.goal * 100);
       return `<div class="goal"><div class="goal-top"><b>${g.txt}</b><span>+${fmtN(g.reward)} $</span></div><div class="bar"><div style="width:${pct.toFixed(1)}%"></div></div>` +
         `<small>${fmtN(Math.min(g.cur(), g.goal))} / ${fmtN(g.goal)}</small></div>`;
@@ -1108,7 +1119,7 @@ function renderMenu() {
     }
   } else if (menuTab === 'stats') {
     const st = S.stats, rows = [
-      ['Jour', dayNumber()], ['Objectifs', `${S.goalsDone.length}/${GOALS.length}`], ['Clients', fmtN(S.users)], ['Record de clients', fmtN(st.maxUsers)],
+      ['Jour', dayNumber()], ['Objectifs', `${S.goalsDone.length}/${GOALS.length}`], ['Actions (bourse)', `${META.shares} · ${META.ipos} entrée(s)`], ['Clients', fmtN(S.users)], ['Record de clients', fmtN(st.maxUsers)],
       ['Satisfaction', Math.round(S.rep) + ' %'], ['Requêtes traitées', fmtN(S.processed)], ['Requêtes perdues', fmtN(S.lost)],
       ['Argent gagné', fmtN(st.earned) + ' $'], ['Factures d\'électricité', fmtN(st.bills) + ' $'],
       ['Surchauffes', st.crashes], ['Disjoncteur sauté', st.trips], ['Température max', Math.round(st.maxTemp) + ' °C'],
@@ -1130,6 +1141,16 @@ $('menu-tabs').addEventListener('click', e => { const b = e.target.closest('butt
 $('menu-body').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b || b.disabled) return;
   if (b.dataset.opt) { OPTS[b.dataset.opt] = !OPTS[b.dataset.opt]; saveOpts(); sfx('tap'); }
+  if (b.dataset.ipo) {
+    if (ipoArmed > Date.now()) {
+      const gain = sharesFor(S.stats.maxUsers);
+      META.shares += gain; META.ipos++; saveMeta();
+      try { localStorage.removeItem(SAVE_KEY); } catch {}
+      const th = S.thermal; newGame(); S.thermal = th; S.started = true; S.tuto = 99; floorCache = null; resize();
+      S.banner = { txt: `ENTRÉE EN BOURSE ! +${gain} ACTION(S) · ${META.shares} AU TOTAL`, life: 4 }; sfx('goal');
+      ipoArmed = 0; menuOpen = false; $('menu').classList.add('hidden'); save();
+    } else ipoArmed = Date.now() + 3000;
+  }
   if (b.dataset.room) expandRoom();
   if (b.dataset.k && S.contract && S.contract.state === 'offer') {
     if (b.dataset.k === 'yes') { S.contract.state = 'active'; S.banner = { txt: `CONTRAT SIGNÉ AVEC ${S.contract.name.toUpperCase()}`, life: 3 }; }

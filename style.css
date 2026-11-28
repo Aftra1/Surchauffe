@@ -121,3 +121,8 @@ body { display: flex; flex-direction: column; gap: 8px; padding: calc(env(safe-a
 #tuto[hidden] { display: none; }
 #tuto-txt { flex: 1; }
 #tuto-skip { flex: none; font: inherit; font-size: 10px; font-weight: 800; letter-spacing: 1px; color: var(--text-dim); background: transparent; border: 1px solid #2A5A48; border-radius: 8px; padding: 6px 8px; }
+
+.goal.ipo { border-color: var(--accent-amber); box-shadow: 0 0 14px rgba(255,176,32,.15); margin-bottom: 4px; }
+.goal.ipo .goal-top span { color: var(--accent-amber); }
+.goal.ipo small { line-height: 1.55; }
+.ipo-btn { margin-top: 8px; width: 100%; font: inherit; font-size: 12px; font-weight: 800; color: var(--room-bg); background: var(--accent-amber); border: 0; border-radius: 8px; padding: 10px; }
