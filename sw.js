@@ -1,6 +1,6 @@
 // Service worker : permet de jouer hors ligne.
 // Change VERSION à chaque mise à jour pour forcer le téléphone à recharger les fichiers.
-const VERSION = 'surchauffe-v5';
+const VERSION = 'surchauffe-v6';
 const FILES = ['./', 'index.html', 'style.css', 'game.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png',
   'assets/sprites/serveur.svg', 'assets/sprites/loadbalancer.svg', 'assets/sprites/internet.svg', 'assets/sprites/emplacement.svg', 'assets/sprites/dalle.svg',
   'assets/sprites/ventilateur.svg', 'assets/sprites/helice.svg', 'assets/sprites/thermique.svg'];
@@ -14,9 +14,13 @@ self.addEventListener('activate', e => {
   self.clients.claim();
 });
 // Réseau d'abord (pour avoir la dernière version), cache si hors ligne
+// Réseau d'abord en forçant la vérification auprès du serveur (pas de vieux fichier en cache du navigateur),
+// cache seulement si hors ligne.
 self.addEventListener('fetch', e => {
+  if (e.request.method !== 'GET') return;
   e.respondWith(
-    fetch(e.request).then(r => { const copy = r.clone(); caches.open(VERSION).then(c => c.put(e.request, copy)); return r; })
-      .catch(() => caches.match(e.request))
+    fetch(e.request, { cache: 'no-cache' })
+      .then(r => { if (r.ok) { const copy = r.clone(); caches.open(VERSION).then(c => c.put(e.request, copy)); } return r; })
+      .catch(() => caches.match(e.request, { ignoreSearch: true }))
   );
 });
