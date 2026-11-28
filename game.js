@@ -78,6 +78,41 @@ const UPGRADES = [
 const META = (() => { try { return { shares: 0, ipos: 0, ...JSON.parse(localStorage.getItem('surchauffe-meta') || '{}') }; } catch { return { shares: 0, ipos: 0 }; } })();
 const saveMeta = () => { try { localStorage.setItem('surchauffe-meta', JSON.stringify(META)); } catch {} };
 const IPO_MIN = 2000;
+if (!Array.isArray(META.ach)) META.ach = [];
+// ---------- Succès (permanents : ils restent après une entrée en bourse) ----------
+const ACH = [
+  { id: 'k1',      name: 'Premier billet',       txt: 'Gagner 1 000 $ au total',                  ok: () => S.stats.earned >= 1000 },
+  { id: 'hot',     name: 'Ça sent le brûlé',     txt: 'Subir une première surchauffe',            ok: () => S.stats.crashes >= 1 },
+  { id: 'day7',    name: 'Une semaine en ligne', txt: 'Atteindre le jour 7',                      ok: () => dayNumber() >= 7 },
+  { id: 'kinds',   name: 'Spécialiste',          txt: 'Avoir les 3 types de serveurs',            ok: () => ['std', 'db', 'gpu'].every(k => S.servers.some(sv => sv && (sv.kind || 'std') === k)) },
+  { id: 'night',   name: 'Nuit blanche',         txt: 'Laisser tourner l\'usine 8 h hors ligne',   ok: () => S.longAway },
+  { id: 'notrip',  name: 'Courant stable',       txt: '3 jours de jeu sans faire sauter le disjoncteur', ok: () => S.t - (S.lastTrip || 0) >= 3 * CFG.dayLength },
+  { id: 'k100',    name: 'Petite entreprise',    txt: 'Gagner 100 000 $ au total',                ok: () => S.stats.earned >= 1e5 },
+  { id: 'ddos50',  name: 'Forteresse',           txt: 'Bloquer 50 attaques DDoS',                 ok: () => S.stats.ddosBlocked >= 50 },
+  { id: 'sun3',    name: 'Énergie verte',        txt: 'Installer 3 panneaux solaires',            ok: () => S.solars.length >= 3 },
+  { id: 'cache10k',name: 'Mémoire d\'éléphant',  txt: 'Servir 10 000 réponses depuis le cache',   ok: () => (S.stats.cacheHits || 0) >= 1e4 },
+  { id: 'fix10',   name: 'Mécano',               txt: 'Réparer ou entretenir 10 serveurs',        ok: () => (S.stats.repairs || 0) >= 10 },
+  { id: 'k5',      name: 'Partenaire fiable',    txt: 'Réussir 5 contrats',                       ok: () => (S.stats.contractsDone || 0) >= 5 },
+  { id: 'maxupg',  name: 'À fond',               txt: 'Monter une amélioration au maximum',       ok: () => UPGRADES.some(u => lvl(u.id) >= u.max) },
+  { id: 'sat500',  name: 'Clients ravis',        txt: '100 % de satisfaction avec 500 clients',   ok: () => S.users >= 500 && Math.round(S.rep) >= 100 },
+  { id: 'cool8',   name: 'Salle frigo',          txt: '8 serveurs allumés, aucun au-dessus de 45 °C', ok: () => srvCount() >= 8 && S.servers.every((sv, i) => sv && serverRuns(sv) && tempAt(SLOTS[i].c, SLOTS[i].r) <= 45) },
+  { id: 'elite3',  name: 'Matériel de pro',      txt: 'Avoir 3 serveurs au niveau 5',             ok: () => S.servers.filter(sv => sv && (sv.level || 1) >= 5).length >= 3 },
+  { id: 'day30',   name: 'Un mois sans fermer',  txt: 'Atteindre le jour 30',                     ok: () => dayNumber() >= 30 },
+  { id: 'm1',      name: 'Millionnaire',         txt: 'Gagner 1 000 000 $ au total',              ok: () => S.stats.earned >= 1e6 },
+  { id: 'u10k',    name: 'Géant du web',         txt: 'Atteindre 10 000 clients',                 ok: () => S.users >= 1e4 },
+  { id: 'ipo',     name: 'Coté en bourse',       txt: 'Entrer en bourse une première fois',       ok: () => META.ipos >= 1 },
+  { id: 'sh10',    name: 'Actionnaire',          txt: 'Posséder 10 actions',                      ok: () => META.shares >= 10 },
+];
+let achAcc = 0;
+function checkAch(dt) {
+  if ((achAcc += dt) < 1) return; achAcc = 0;
+  for (const a of ACH) {
+    if (META.ach.includes(a.id) || !a.ok()) continue;
+    META.ach.push(a.id); saveMeta(); S.newAch = true;
+    if (!catchup) { S.banner = { txt: `🏆 SUCCÈS : ${a.name.toUpperCase()}`, life: 3.5 }; sfx('goal'); }
+    else (catchup.ach = catchup.ach || []).push(a.name);
+  }
+}
 const sharesFor = maxUsers => Math.floor(Math.sqrt(maxUsers / 200));
 const shareMoney = () => 1 + 0.1 * META.shares, shareUsers = () => 1 + 0.05 * META.shares;
 const lvl = id => (S.upg && S.upg[id]) || 0;
@@ -449,7 +484,7 @@ const upsCharge = () => S.upses.reduce((a, u) => a + u.charge, 0);
 function trip(reason, auto = false) {
   const P = S.power;
   P.tripped = true; P.overload = 0; P.autoClear = auto; P.trippedFor = 0;
-  if (!auto) S.stats.trips++;
+  if (!auto) { S.stats.trips++; S.lastTrip = S.t; }
   sfx('trip');
   // le site tombe : tout ce qui était en route est perdu (compté, mais la pénalité passe par le temps hors ligne)
   let dropped = S.inbound.length + S.lbBuffer.length + S.outbound.length;
@@ -685,6 +720,7 @@ function step(dt) {
 
   if (S.users > S.stats.maxUsers) S.stats.maxUsers = S.users;
   checkGoals(dt);
+  checkAch(dt);
   stepContracts(dt);
   // historique pour le graphique : un point par heure de jeu, 48 points (2 jours)
   if ((S.histAcc = (S.histAcc || 0) + dt) >= CFG.dayLength / 24) {
@@ -1138,7 +1174,7 @@ function updateHud() {
   if (menuOpen) renderMenu();
   if (S.build && !$('build').classList.contains('hidden')) renderBuild();
   const canBuy = (!S.expanded && S.money >= CFG.roomPrice) || UPGRADES.some(u => lvl(u.id) < u.max && S.money >= upgCost(u));
-  $('btn-menu').classList.toggle('badge', canBuy || (S.contract && S.contract.state === 'offer'));
+  $('btn-menu').classList.toggle('badge', canBuy || S.newAch || (S.contract && S.contract.state === 'offer'));
   $('hud-money').textContent = `${S.money < 0 ? '−' : ''}${fmtN(Math.abs(S.money))} $`;
   $('hud-money').style.color = S.money < 0 ? '#FF4D4D' : '';
   const a = S.arrivedWindow.length / 3, p = S.processedWindow.length / 3;
@@ -1270,6 +1306,12 @@ function renderMenu() {
           `<small>Reste ${fmtDur(K.left)} · satisfaction actuelle ${Math.round(S.rep)} %${K.bad > 0 ? ` · <b class="warn">sous le seuil depuis ${Math.ceil(K.bad)} s !</b>` : ''}</small></div>`;
       }
     }
+  } else if (menuTab === 'ach') {
+    S.newAch = false;
+    html = `<p class="opt">${META.ach.length} / ${ACH.length} succès débloqués · ils restent même après une entrée en bourse</p><div class="achs">` + ACH.map(a => {
+      const on = META.ach.includes(a.id);
+      return `<div class="ach ${on ? 'on' : ''}"><span class="ach-ic">${on ? '🏆' : '🔒'}</span><div><b>${a.name}</b><small>${a.txt}</small></div></div>`;
+    }).join('') + '</div>';
   } else if (menuTab === 'stats') {
     const st = S.stats, rows = [
       ['Jour', dayNumber()], ['Objectifs', `${S.goalsDone.length}/${GOALS.length}`], ['Actions (bourse)', `${META.shares} · ${META.ipos} entrée(s)`], ['Clients', fmtN(S.users)], ['Record de clients', fmtN(st.maxUsers)],
@@ -1282,13 +1324,14 @@ function renderMenu() {
   } else {
     html = `<div class="row2 toggles"><button data-opt="sound" class="${OPTS.sound ? '' : 'ghost'}">SONS : ${OPTS.sound ? 'OUI' : 'NON'}</button>` +
       `<button data-opt="vibe" class="${OPTS.vibe ? '' : 'ghost'}">VIBRATIONS : ${OPTS.vibe ? 'OUI' : 'NON'}</button></div>` +
+      `<div class="rename"><input id="opt-name" maxlength="24" value="${companyName().replace(/"/g, '&quot;')}" aria-label="Nom de l'entreprise"><button data-rename="1">RENOMMER</button></div>` +
       `<p class="opt">Sauvegarde automatique toutes les 5 s sur ce téléphone.<br>Ton usine continue de tourner quand le jeu est fermé.</p>` +
       `<button id="btn-reset" class="danger">${resetArmed > Date.now() ? 'TOUCHE ENCORE POUR CONFIRMER' : 'RECOMMENCER À ZÉRO'}</button>`;
   }
   const body = $('menu-body');
   if (body.dataset.html !== html) { body.innerHTML = html; body.dataset.html = html; }
 }
-$('btn-menu').addEventListener('click', () => { menuOpen = true; $('menu').classList.remove('hidden'); renderMenu(); });
+$('btn-menu').addEventListener('click', () => { $('menu-title').textContent = companyName().toUpperCase(); menuOpen = true; $('menu').classList.remove('hidden'); renderMenu(); });
 $('menu-close').addEventListener('click', () => { menuOpen = false; $('menu').classList.add('hidden'); });
 $('menu-tabs').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { menuTab = b.dataset.tab; renderMenu(); } });
 $('menu-body').addEventListener('click', e => {
@@ -1305,6 +1348,7 @@ $('menu-body').addEventListener('click', e => {
     } else ipoArmed = Date.now() + 3000;
   }
   if (b.dataset.room) expandRoom();
+  if (b.dataset.rename) { const v = $('opt-name').value.trim(); if (v) { META.company = v.slice(0, 24); saveMeta(); $('menu-title').textContent = companyName().toUpperCase(); S.banner = { txt: `NOUVEAU NOM : ${companyName().toUpperCase()}`, life: 2.5 }; } }
   if (b.dataset.k && S.contract && S.contract.state === 'offer') {
     if (b.dataset.k === 'yes') { S.contract.state = 'active'; S.banner = { txt: `CONTRAT SIGNÉ AVEC ${S.contract.name.toUpperCase()}`, life: 3 }; }
     else { S.contract = null; S.nextContract = S.t + rand(CONTRACT.every); }
@@ -1370,7 +1414,7 @@ function serialize() {
     v: 1, savedAt: Date.now(), t: S.t, money: S.money, users: S.users, rep: S.rep, mode: S.mode, upg: S.upg,
     processed: S.processed, lost: S.lost, stats: S.stats, nextEvent: S.nextEvent, firewall: S.firewall,
     viral: S.viral, heatwave: S.heatwave, expanded: S.expanded, goalsDone: S.goalsDone, contract: S.contract, nextContract: S.nextContract, hist: S.hist, tuto: S.tuto,
-    servers: S.servers.map(sv => sv && { off: sv.off, processed: sv.processed, crashed: sv.crashed, level: sv.level || 1, kind: sv.kind || 'std' }), typesSeen: S.typesSeen || [],
+    servers: S.servers.map(sv => sv && { off: sv.off, processed: sv.processed, crashed: sv.crashed, level: sv.level || 1, kind: sv.kind || 'std', wear: Math.round((sv.wear || 0) * 100) / 100, broken: !!sv.broken, brokenFor: sv.brokenFor || 0 }), wearSeen: !!S.wearSeen, lastTrip: S.lastTrip || 0, typesSeen: S.typesSeen || [],
     fans: S.fans.map(f => ({ c: f.c, r: f.r, speed: f.speed, filter: !!f.filter, blocked: !!f.blocked, paid: f.paid })),
     upses: S.upses.map(u => ({ c: u.c, r: u.r, charge: u.charge, paid: u.paid })),
     acs: S.acs.map(a => ({ c: a.c, r: a.r, on: a.on, paid: a.paid })), solars: S.solars.map(o => ({ c: o.c, r: o.r, paid: o.paid })), caches: S.caches.map(o => ({ c: o.c, r: o.r, paid: o.paid })),
@@ -1385,7 +1429,7 @@ function load() {
   newGame();
   Object.assign(S, { t: d.t, money: d.money, users: d.users, rep: d.rep, mode: d.mode, upg: d.upg || {}, processed: d.processed, lost: d.lost,
     stats: { ...S.stats, ...d.stats }, nextEvent: d.nextEvent, firewall: d.firewall, viral: d.viral || 0, heatwave: d.heatwave || 0,
-    expanded: !!d.expanded, goalsDone: d.goalsDone || [], contract: d.contract || null, nextContract: d.nextContract || CONTRACT.first, hist: d.hist || [], tuto: d.tuto == null ? 99 : d.tuto, typesSeen: d.typesSeen || [] });
+    expanded: !!d.expanded, goalsDone: d.goalsDone || [], contract: d.contract || null, nextContract: d.nextContract || CONTRACT.first, hist: d.hist || [], tuto: d.tuto == null ? 99 : d.tuto, typesSeen: d.typesSeen || [], wearSeen: !!d.wearSeen, lastTrip: d.lastTrip || 0 });
   S.servers = d.servers.map(x => x && Object.assign(newServer(), x));
   while (S.servers.length < SLOTS.length) S.servers.push(null);
   S.fans = d.fans.map(f => ({ kind: 'fan', angle: 0, ...f }));
@@ -1404,6 +1448,7 @@ function startCatchup(seconds) {
   if (seconds < 5) return;
   const before = { money: S.money, users: S.users, processed: S.processed, lost: S.lost, trips: S.stats.trips, crashes: S.stats.crashes, rep: S.rep };
   catchup = { total: seconds, done: 0, before };
+  if (seconds >= 8 * 3600) S.longAway = true;
   $('overlay').classList.remove('hidden');
   $('ov-btn').hidden = true;
   catchupChunk();
@@ -1414,7 +1459,7 @@ function catchupChunk() {
     const h = Math.min(dt, C2.total - C2.done); step(h); C2.done += h;
   }
   popups.length = 0; S.particles = []; flash = 0;
-  $('ov-title').textContent = 'TON ABSENCE';
+  $('ov-title').textContent = companyName().toUpperCase();
   $('ov-text').textContent = `Ton usine tourne en accéléré : ${fmtDur(C2.done)} / ${fmtDur(C2.total)}`;
   if (C2.done < C2.total) { setTimeout(catchupChunk, 0); return; }
   const b = C2.before, st = S.stats, du = S.users - b.users;
@@ -1432,7 +1477,11 @@ function catchupChunk() {
 }
 const fmtDur = s => s >= 86400 ? `${Math.floor(s / 86400)} j ${Math.floor(s % 86400 / 3600)} h` : s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} min` : s >= 60 ? `${Math.floor(s / 60)} min ${Math.floor(s % 60)} s` : `${Math.floor(s)} s`;
 
-$('ov-btn').addEventListener('click', () => { $('overlay').classList.add('hidden'); S.running = true; S.started = true; save(); });
+$('ov-btn').addEventListener('click', () => {
+  if (!$('ov-name').hidden) { META.company = ($('ov-name').value.trim() || 'Mon Hébergeur').slice(0, 24); saveMeta(); $('ov-name').hidden = true; }
+  $('overlay').classList.add('hidden'); S.running = true; S.started = true; save();
+});
+const companyName = () => META.company || 'Mon Hébergeur';
 // téléphone verrouillé / appli en arrière-plan : on sauvegarde, et au retour on rattrape le temps écoulé
 let hiddenAt = 0;
 document.addEventListener('visibilitychange', () => {
@@ -1455,6 +1504,6 @@ new ResizeObserver(resize).observe(document.getElementById('stage'));
 resize();
 const savedAt = load();
 if (savedAt) { S.running = true; startCatchup((Date.now() - savedAt) / 1000); }
-else { newGame(); S.running = false; $('overlay').classList.remove('hidden'); }
+else { newGame(); S.running = false; $('overlay').classList.remove('hidden'); if (!META.company) { $('ov-name').hidden = false; $('ov-btn').textContent = 'CRÉER MON ENTREPRISE'; } }
 S.thermal = false;
 requestAnimationFrame(loop);
