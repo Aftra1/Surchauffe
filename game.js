@@ -87,7 +87,7 @@ const UPGRADES = [
   { id: 'tech',      name: 'Technicien',         desc: 'Nettoie les ventilateurs bouchés et répare les serveurs en panne tout seul (niv. 2 : entretien préventif)', max: 2,  cost: 900,  growth: 3 },
 ];
 // Prestige : actions gagnées en entrant en bourse, permanentes (gardées d'une partie à l'autre)
-// GROSSE MISE À JOUR « Empire du cloud » : nouvelles clés de sauvegarde, tout le monde repart de zéro
+// GROSSE MISE À JOUR « Cloud Empire » : nouvelles clés de sauvegarde, tout le monde repart de zéro
 const META_KEY = 'surchauffe-meta-v2';
 const OLD_SAVE = (() => { try { return !!(localStorage.getItem('surchauffe-infini') || localStorage.getItem('surchauffe-meta')); } catch { return false; } })();
 try { localStorage.removeItem('surchauffe-infini'); localStorage.removeItem('surchauffe-meta'); } catch {}
@@ -1096,7 +1096,7 @@ function pickServer(q) {                       // appelée des milliers de fois 
 
 function notify(txt) {
   if (!OPTS.notif || catchup || document.hasFocus() || !('Notification' in window) || Notification.permission !== 'granted') return;
-  try { navigator.serviceWorker && navigator.serviceWorker.ready.then(r => r.showNotification('SURCHAUFFE', { body: txt, icon: 'icons/icon-192.png', tag: 'srch' })).catch(() => new Notification('SURCHAUFFE', { body: txt })); } catch {}
+  try { navigator.serviceWorker && navigator.serviceWorker.ready.then(r => r.showNotification('Cloud Empire', { body: txt, icon: 'icons/icon-192.png', tag: 'srch' })).catch(() => new Notification('Cloud Empire', { body: txt })); } catch {}
 }
 function journal() {                             // chaque bandeau est noté dans le journal (80 derniers)
   if (S.banner && S.banner !== S._jb) { S._jb = S.banner; const J = S.journal || (S.journal = []);
@@ -2395,7 +2395,7 @@ $('menu-body').addEventListener('click', e => {
   else if (b.dataset.plan) { try { S.plan = JSON.parse(atob(($('plan-code').value || '').trim().replace(/^SALLE1\./, ''))); S.banner = { txt: 'PLAN AFFICHÉ EN POINTILLÉS DANS TA SALLE', life: 3 }; menuOpen = false; $('menu').classList.add('hidden'); } catch { S.banner = { txt: 'CODE DE SALLE INVALIDE', life: 2.5, bad: true }; } }
   if (b.dataset.file === 'save') {
     save(); const blob = new Blob([JSON.stringify({ s: serialize(), m: META })], { type: 'application/json' });
-    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `surchauffe-${companyName().replace(/[^a-z0-9]+/gi, '-')}-${new Date().toISOString().slice(0, 10)}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `cloud-empire-${companyName().replace(/[^a-z0-9]+/gi, '-')}-${new Date().toISOString().slice(0, 10)}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   }
   if (b.dataset.file === 'load') {
     const inp = document.createElement('input'); inp.type = 'file'; inp.accept = '.json,application/json';
@@ -2670,7 +2670,7 @@ resize();
 const savedAt = load();
 if (savedAt) { S.running = true; startCatchup((Date.now() - savedAt) / 1000); }
 else { newGame(); S.running = false; $('overlay').classList.remove('hidden');
-  if (OLD_SAVE) { $('ov-title').textContent = 'GROSSE MISE À JOUR'; $('ov-text').textContent = 'SURCHAUFFE devient « Empire du cloud » !\n\nPars d\'un garage et deviens un géant mondial : rangs d\'entreprise, datacenters sur la carte du monde, employés, campagnes marketing, rachats de concurrents… jusqu\'à des millions de clients.\n\nTout le monde repart de zéro avec cette version.'; }
+  if (OLD_SAVE) { $('ov-title').textContent = 'GROSSE MISE À JOUR'; $('ov-text').textContent = 'SURCHAUFFE devient CLOUD EMPIRE !\n\nPars d\'un garage et deviens un géant mondial : rangs d\'entreprise, datacenters sur la carte du monde, employés, campagnes marketing, rachats de concurrents… jusqu\'à des millions de clients.\n\nTout le monde repart de zéro avec cette version.'; }
   if (!META.company) { $('ov-name').hidden = false; $('ov-btn').textContent = 'CRÉER MON ENTREPRISE'; } }
 S.thermal = false;
 requestAnimationFrame(loop);

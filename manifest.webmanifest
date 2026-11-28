@@ -1,6 +1,6 @@
 {
-  "name": "SURCHAUFFE",
-  "short_name": "Surchauffe",
+  "name": "Cloud Empire",
+  "short_name": "Cloud Empire",
   "description": "Gère une salle serveur la nuit : requêtes, chaleur et électricité.",
   "start_url": "./",
   "scope": "./",
