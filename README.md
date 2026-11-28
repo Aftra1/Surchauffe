@@ -14,7 +14,7 @@ Settings → Pages → Source : *Deploy from a branch* → `main` / `(root)` →
 - [x] Étape 1 — prototype : grille, arrivée Internet, un serveur, requêtes web
 - [x] Étape 2 — load balancer, plusieurs serveurs, files
 - [x] Étape 3 — chaleur + ventilateurs
-- [ ] Étape 4 — énergie + PSU + onduleur
+- [x] Étape 4 — énergie + PSU + onduleur
 - [ ] Étape 5 — nuit complète + étoiles
 
 Tous les réglages d'équilibrage sont en haut de `game.js` (objet `CFG`).

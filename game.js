@@ -1,4 +1,4 @@
-// SURCHAUFFE — Étape 3 : chaleur, ventilateurs, vue thermique
+// SURCHAUFFE — Étape 4 : énergie (tableau électrique, disjoncteur, onduleur, coupure de courant)
 'use strict';
 
 // ---------- Réglages (faciles à équilibrer) ----------
@@ -25,6 +25,19 @@ const CFG = {
     crashTime: 15,        // secondes d'arrêt d'urgence
   },
   fan: { price: 30, cool: [0, 1, 2, 3] }, // °C/s retirés sur la zone 3×3, par vitesse 0/1/2/3
+  power: {
+    base: 1000,            // W fournis par l'arrivée secteur au départ
+    upgrade: 500, upgradePrice: 150, maxUpgrades: 3,  // augmenter l'abonnement
+    server: [200, 400],    // W d'un serveur : à vide / à pleine charge
+    lb: 100,               // W du load balancer
+    fan: [0, 30, 60, 100], // W d'un ventilateur selon sa vitesse
+    tripDelay: 2.5,        // s de surcharge avant que le disjoncteur saute
+    offlineRepLoss: 1.2,   // % de réputation perdus par seconde quand le site est hors ligne (plus de courant)
+    billPerKw: 10,         // $ par kW moyen consommé, facturés à chaque heure de jeu
+    ups: { price: 150, capacity: 20000, recharge: 250 }, // onduleur : réserve en joules, recharge en W
+    outage: { at: 0.6, duration: 12, warn: 6 },          // coupure : vers 3 h du matin, 12 s, annoncée 6 s avant
+  },
+  sellRatio: 0.5,
 };
 const MODES = [
   { id: 'rr',    name: 'TOUR PAR TOUR' },
@@ -36,6 +49,7 @@ const internet = { c: 2, r: 0, w: 2 };
 const lb = { c: 2, r: 3, w: 2 };
 const SLOT_COLS = [1, 2, 3, 4];
 const SLOT_ROW = 7;
+const panel = { c: 0, r: 0, w: 2 };
 
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
@@ -61,7 +75,7 @@ function pointAt(p, d) {
   return p[p.length - 1];
 }
 
-function newServer() { return { queue: [], cores: [], incoming: 0, processed: 0, crashed: 0 }; }
+function newServer() { return { queue: [], cores: [], incoming: 0, processed: 0, crashed: 0, off: false }; }
 
 function newGame() {
   S = {
@@ -75,7 +89,11 @@ function newGame() {
     servers: [newServer(), null, null, null],
     selected: null,         // 'lb' | numéro de case | {fan} | null
     T: new Array(CFG.cols * CFG.rows).fill(CFG.heat.ambient), // température de chaque case
-    fans: [],               // {c, r, speed, angle}
+    fans: [],               // {kind:'fan', c, r, speed, angle}
+    upses: [],              // {kind:'ups', c, r, charge}
+    power: { cap: CFG.power.base, upgrades: 0, demand: 0, overload: 0, tripped: false, onUps: false,
+             outage: 0, outageDone: false, warned: false, energy: 0, hourAcc: 0 },
+    banner: null,           // {txt, life} message en haut de la salle
     build: null,            // case libre visée pour un achat {c, r}
   };
 }
@@ -86,7 +104,8 @@ function currentRate() {
   return CFG.rateStart + (CFG.rateEnd - CFG.rateStart) * k * k;
 }
 
-function freeRoom(sv) { return sv.crashed > 0 ? 0 : CFG.server.queue - sv.queue.length - sv.incoming; }
+const serverRuns = sv => sv && !sv.off && sv.crashed <= 0 && !S.power.tripped;
+function freeRoom(sv) { return !serverRuns(sv) ? 0 : CFG.server.queue - sv.queue.length - sv.incoming; }
 
 // ---------- Chaleur ----------
 const idx = (c, r) => r * CFG.cols + c;
@@ -105,23 +124,94 @@ function isReserved(c, r) {
   if (CABLE_CELLS.has(r * 100 + c)) return true;
   if (r === internet.r && c >= internet.c && c < internet.c + internet.w) return true;
   if (r === lb.r && c >= lb.c && c < lb.c + lb.w) return true;
+  if (r === panel.r && c >= panel.c && c < panel.c + panel.w) return true;
   if (r === SLOT_ROW && SLOT_COLS.includes(c)) return true;
   return false;
 }
 const fanAt = (c, r) => S.fans.find(f => f.c === c && f.r === r);
+const upsAt = (c, r) => S.upses.find(u => u.c === c && u.r === r);
+
+// ---------- Énergie ----------
+function serverWatts(sv) { if (!sv || sv.off || sv.crashed > 0) return 0; const P = CFG.power.server; return P[0] + (P[1] - P[0]) * sv.cores.length / CFG.server.cores; }
+function computeDemand() {
+  let w = CFG.power.lb;
+  S.servers.forEach(sv => { w += serverWatts(sv); });
+  for (const f of S.fans) w += CFG.power.fan[f.speed];
+  return w;
+}
+const supplyNow = () => S.power.outage > 0 ? 0 : S.power.cap;
+const upsCharge = () => S.upses.reduce((a, u) => a + u.charge, 0);
+
+function trip(reason) {
+  const P = S.power;
+  P.tripped = true; P.overload = 0;
+  // le site tombe : tout ce qui était en route est perdu (compté, mais la pénalité passe par le temps hors ligne)
+  let dropped = S.inbound.length + S.lbBuffer.length + S.outbound.length;
+  S.servers.forEach(sv => { if (!sv) return; dropped += sv.cores.length + sv.queue.length; sv.cores = []; sv.queue = []; sv.incoming = 0; });
+  S.inbound = []; S.lbBuffer = []; S.outbound = [];
+  S.lost += dropped;
+  S.banner = { txt: reason, life: 3, bad: true };
+  flash = 0.6;
+}
+function rearm() {
+  const P = S.power;
+  if (!P.tripped) return;
+  if (supplyNow() === 0) { S.banner = { txt: 'PAS DE COURANT : ATTENDS LA FIN DE LA COUPURE', life: 2.5, bad: true }; return; }
+  P.tripped = false; P.overload = 0;
+  S.banner = { txt: 'DISJONCTEUR RÉARMÉ', life: 1.5 };
+}
+
+function stepPower(dt) {
+  const P = S.power, O = CFG.power.outage, night = CFG.nightSeconds;
+  // coupure de courant programmée
+  if (!P.outageDone) {
+    if (!P.warned && S.t >= O.at * night - O.warn) { P.warned = true; S.banner = { txt: `COUPURE DE COURANT DANS ${O.warn} s !`, life: O.warn, bad: true }; }
+    if (S.t >= O.at * night) { P.outage = O.duration; P.outageDone = true; S.banner = { txt: 'COUPURE DE COURANT', life: O.duration, bad: true }; }
+  }
+  if (P.outage > 0) { P.outage -= dt; if (P.outage <= 0) S.banner = { txt: 'LE COURANT EST REVENU', life: 2 }; }
+
+  P.demand = computeDemand();
+  P.onUps = false;
+  if (P.tripped) return;
+  const supply = supplyNow(), deficit = P.demand - supply;
+  if (deficit > 0) {
+    const need = deficit * dt, have = upsCharge();
+    if (have >= need) {                      // l'onduleur prend le relais
+      for (const u of S.upses) u.charge -= need * (u.charge / have);
+      P.onUps = true; P.overload = 0;
+    } else {
+      for (const u of S.upses) u.charge = 0;
+      P.overload += dt;
+      if (supply === 0 || P.overload >= CFG.power.tripDelay) trip(supply === 0 ? 'PLUS DE COURANT — DISJONCTÉ' : 'SURCHARGE — DISJONCTÉ');
+    }
+  } else {
+    P.overload = 0;
+    const spare = -deficit, U = CFG.power.ups;
+    const n = S.upses.filter(u => u.charge < U.capacity).length;
+    for (const u of S.upses) if (u.charge < U.capacity) u.charge = Math.min(U.capacity, u.charge + Math.min(U.recharge, spare / n) * dt);
+  }
+  // facture d'électricité à chaque heure de jeu
+  P.energy += P.demand * dt; P.hourAcc += dt;
+  const hour = night / 7;
+  if (P.hourAcc >= hour) {
+    const cost = Math.round(P.energy / P.hourAcc / 1000 * CFG.power.billPerKw);
+    S.money -= cost; P.energy = 0; P.hourAcc -= hour;
+    popups.push({ x: panel.c + 1, y: panel.r + 1.3, txt: `-${cost} $ élec.`, life: 1.6, bad: true });
+  }
+}
 
 function stepHeat(dt) {
   const H = CFG.heat, T = S.T;
   // sources
   S.servers.forEach((sv, i) => {
-    if (!sv || sv.crashed > 0) return;
+    if (!serverRuns(sv)) return;
     const load = sv.cores.length / CFG.server.cores;
     T[idx(SLOT_COLS[i], SLOT_ROW)] += (H.idle + (H.full - H.idle) * load) * dt;
   });
-  T[idx(lb.c, lb.r)] += H.lb * dt; T[idx(lb.c + 1, lb.r)] += H.lb * dt;
+  if (!S.power.tripped) { T[idx(lb.c, lb.r)] += H.lb * dt; T[idx(lb.c + 1, lb.r)] += H.lb * dt; }
   // ventilateurs : zone 3×3
   for (const f of S.fans) {
-    const cool = CFG.fan.cool[f.speed] * dt;
+    const cool = S.power.tripped ? 0 : CFG.fan.cool[f.speed] * dt;
     if (!cool) continue;
     for (let dc = -1; dc <= 1; dc++) for (let dr = -1; dr <= 1; dr++) {
       const c = f.c + dc, r = f.r + dr;
@@ -162,8 +252,9 @@ function step(dt) {
   if (!S.running) return;
   S.t += dt;
 
-  // 1. Arrivée Internet
-  S.spawnAcc += currentRate() * dt;
+  // 1. Arrivée Internet (rien n'arrive si le site est hors ligne)
+  if (S.power.tripped) { S.spawnAcc = 0; S.rep -= CFG.power.offlineRepLoss * dt; }
+  else S.spawnAcc += currentRate() * dt;
   while (S.spawnAcc >= 1) {
     S.spawnAcc -= 1;
     S.inbound.push({ d: 0, age: 0 });
@@ -199,17 +290,18 @@ function step(dt) {
   }
   S.outbound = S.outbound.filter(q => q.d < LEN_OUT[q.target]);
 
-  // 5. Chaleur
+  // 5. Énergie puis chaleur
+  stepPower(dt);
   stepHeat(dt);
-  for (const f of S.fans) f.angle += f.speed * 7 * dt;
+  if (!S.power.tripped) for (const f of S.fans) f.angle += f.speed * 7 * dt;
 
   // 6. Serveurs
   S.servers.forEach((sv, i) => {
     if (!sv) return;
     const x = SLOT_COLS[i] + 0.5;
     const t = tempAt(SLOT_COLS[i], SLOT_ROW);
-    if (sv.crashed > 0) {
-      sv.crashed -= dt;
+    if (sv.crashed > 0 || sv.off || S.power.tripped) {
+      if (sv.crashed > 0) sv.crashed -= dt;
       for (const q of sv.queue) q.age += dt;
       sv.queue = sv.queue.filter(q => (q.age < CFG.request.timeout) || (loseRequest(x, SLOT_ROW), false));
       return;
@@ -239,6 +331,8 @@ function step(dt) {
     sv.cores = sv.cores.filter(q => q.left > 0);
   });
 
+  if (S.banner && (S.banner.life -= dt) <= 0) S.banner = null;
+
   // Fenêtres glissantes de 3 s pour la jauge Flux
   const cut = S.t - 3;
   S.arrivedWindow = S.arrivedWindow.filter(t => t > cut);
@@ -262,7 +356,7 @@ let flash = 0;
 // Sprites dessinés dans Figma (fichier « SURCHAUFFE – Direction artistique »), exportés en SVG.
 // Coordonnées des sprites en pixels de design : 1 case = 64 px.
 const SPR = {};
-['serveur', 'loadbalancer', 'internet', 'emplacement', 'dalle', 'ventilateur', 'helice'].forEach(n => {
+['serveur', 'loadbalancer', 'internet', 'emplacement', 'dalle', 'ventilateur', 'helice', 'tableau', 'onduleur'].forEach(n => {
   const img = new Image(); img.onload = () => { SPR[n] = img; floorCache = null; }; img.src = `assets/sprites/${n}.svg`;
 });
 const C = { cyan: '#00DCFF', violet: '#A07CFF', green: '#00FFAA', amber: '#FFB020', red: '#FF4D4D', blue: '#3BA0FF', edge: '#3B5088', bay: '#080D1C', dim: '#1B2648', cable: '#0E5468' };
@@ -371,6 +465,29 @@ function draw(dt) {
   label('INTERNET', X(internet.c) + k(80), Y(internet.r) + k(24), C.cyan, k(11));
   label(`${currentRate().toFixed(1)} req/s`, X(internet.c) + k(80), Y(internet.r) + k(38), '#6C82B0', k(8), 1, false);
 
+  // Tableau électrique : écran de puissance + manette du disjoncteur
+  {
+    const P = S.power, sup = supplyNow(), ratio = sup ? P.demand / sup : 2;
+    sprite('tableau', panel.c, panel.r, 2, 1);
+    const warn = P.tripped || P.overload > 0 || P.outage > 0;
+    const blinkOn = (performance.now() / 220 | 0) % 2;
+    const col = P.tripped || ratio > 1 ? C.red : ratio > 0.85 ? C.amber : C.green;
+    if (P.outage > 0 && !P.tripped) {
+      label('COUPURE', X(panel.c) + k(45), Y(panel.r) + k(20), blinkOn ? C.red : '#7A1E2A', k(10));
+      label(P.onUps ? 'ONDULEUR' : 'SANS SECOURS', X(panel.c) + k(45), Y(panel.r) + k(30), C.amber, k(7), 1, false);
+    } else if (P.tripped) {
+      label('DISJONCTÉ', X(panel.c) + k(45), Y(panel.r) + k(24), blinkOn ? C.red : '#7A1E2A', k(10));
+    } else {
+      label(`${Math.round(P.demand)} W`, X(panel.c) + k(45), Y(panel.r) + k(20), col, k(11));
+      label(`/ ${sup} W`, X(panel.c) + k(45), Y(panel.r) + k(30), '#6C82B0', k(7.5), 1, false);
+    }
+    // manette : en haut = armé (vert), en bas = disjoncté (rouge)
+    const ly = P.tripped ? 33 : 17;
+    rr(X(panel.c) + k(97), Y(panel.r) + k(ly), k(14), k(14), k(3), P.tripped ? C.red : C.green, true);
+    if (warn && blinkOn) { ctx.strokeStyle = C.red; ctx.lineWidth = 2; ctx.beginPath(); ctx.roundRect(X(panel.c) + k(3), Y(panel.r) + k(4), k(122), k(54), k(8)); ctx.stroke(); }
+    if (S.selected === 'panel') selectRing(panel.c, panel.r, 2, 1);
+  }
+
   // Load balancer
   sprite('loadbalancer', lb.c, lb.r, 2, 1);
   if (S.selected === 'lb') selectRing(lb.c, lb.r, 2, 1);
@@ -389,10 +506,18 @@ function draw(dt) {
     drawFan(f);
     if (S.selected === f) selectRing(f.c, f.r, 1, 1);
   }
+  // Onduleurs : 5 barres de charge
+  for (const u of S.upses) {
+    sprite('onduleur', u.c, u.r);
+    const lvl = u.charge / CFG.power.ups.capacity, bars = Math.ceil(lvl * 5 - 0.001);
+    const col = S.power.onUps ? ((performance.now() / 250 | 0) % 2 ? C.amber : '#7A5410') : lvl < 0.25 ? C.red : C.green;
+    for (let j = 0; j < 5; j++) rr(X(u.c) + k(15.5 + j * 7), Y(u.r) + k(19), k(5.5), k(18), k(1.5), j < bars ? col : '#16213F', j < bars);
+    if (S.selected === u) selectRing(u.c, u.r, 1, 1);
+  }
   if (S.build) {
-    drawFan({ c: S.build.c, r: S.build.r, angle: 0 }, true);
+    ctx.fillStyle = 'rgba(255,176,32,0.10)'; ctx.fillRect(X(S.build.c) + 2, Y(S.build.r) + 2, cell - 4, cell - 4);
     selectRing(S.build.c, S.build.r, 1, 1);
-    label(`${CFG.fan.price} $`, X(S.build.c) + k(32), Y(S.build.r) + k(74), S.money >= CFG.fan.price ? C.green : C.red, k(10));
+    label('?', X(S.build.c) + k(32), Y(S.build.r) + k(33), C.amber, k(22));
   }
 
   // Serveurs / emplacements
@@ -422,6 +547,11 @@ function draw(dt) {
       const col = queueColor(sv.queue[j]);
       rr(X(c) + k(11.5 + (j % 3) * 14.5), Y(SLOT_ROW) + k(30.5 + (j / 3 | 0) * 11), k(12), k(8), k(2), col || '#111A33', !!col);
     }
+    if ((sv.off || S.power.tripped) && sv.crashed <= 0) {
+      ctx.fillStyle = 'rgba(5,7,15,0.72)'; ctx.beginPath(); ctx.roundRect(X(c) + k(5), Y(SLOT_ROW) + k(4), k(54), k(54), k(6)); ctx.fill();
+      label(sv.off ? 'ÉTEINT' : 'HORS', X(c) + k(32), Y(SLOT_ROW) + k(sv.off ? 31 : 25), '#6C82B0', k(9));
+      if (!sv.off) label('TENSION', X(c) + k(32), Y(SLOT_ROW) + k(37), '#6C82B0', k(9));
+    }
     if (sv.crashed > 0) {                    // arrêt d'urgence : écran noir + fumée
       ctx.fillStyle = 'rgba(5,7,15,0.72)'; ctx.beginPath(); ctx.roundRect(X(c) + k(5), Y(SLOT_ROW) + k(4), k(54), k(54), k(6)); ctx.fill();
       label('ARRÊT', X(c) + k(32), Y(SLOT_ROW) + k(24), C.red, k(10));
@@ -449,6 +579,20 @@ function draw(dt) {
   for (const q of S.inbound) dot(...pointAt(PATH_IN, q.d), C.blue);
   for (const q of S.outbound) dot(...pointAt(PATHS_OUT[q.target], q.d), C.blue);
 
+  // Salle plongée dans le noir quand il n'y a plus de courant
+  if (S.power.tripped || (S.power.outage > 0 && !S.power.onUps)) {
+    ctx.fillStyle = 'rgba(2,3,8,0.45)'; ctx.fillRect(0, 0, r.width, r.height);
+  }
+  // Bandeau d'alerte en haut de la salle
+  const msg = S.power.tripped && !S.banner ? { txt: 'DISJONCTÉ — TOUCHEZ LE TABLEAU ÉLECTRIQUE', bad: true } : S.banner;
+  if (msg) {
+    const bw = Math.min(r.width - 16, k(340)), bx = (r.width - bw) / 2, by = Y(0) + k(70);
+    ctx.fillStyle = msg.bad ? 'rgba(60,8,16,0.92)' : 'rgba(6,40,30,0.92)';
+    ctx.strokeStyle = msg.bad ? C.red : C.green; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.roundRect(bx, by, bw, k(26), k(6)); ctx.fill(); ctx.stroke();
+    label(msg.txt, r.width / 2, by + k(13.5), msg.bad ? '#FFD0D5' : '#C8FFEA', k(9));
+  }
+
   // Popups
   for (const p of popups) { p.life -= dt; p.y -= dt * 0.8; label(p.txt, X(p.x), Y(p.y), p.bad ? C.red : C.green, k(12), Math.max(0, Math.min(1, p.life * 2))); }
   for (let i = popups.length - 1; i >= 0; i--) if (popups[i].life <= 0) popups.splice(i, 1);
@@ -464,7 +608,81 @@ function label(t, x, y, color, size, alpha = 1, bold = true) { ctx.globalAlpha =
 
 // ---------- HUD ----------
 const $ = id => document.getElementById(id);
-const DEFAULT_INFO = 'Touchez un module pour voir son état. « + » : acheter un serveur.\nTouchez une case vide du sol pour installer un ventilateur.';
+const DEFAULT_INFO = 'Touchez un module : état + actions.\nTouchez une case vide du sol\npour y installer un équipement.';
+const fmtW = w => `${Math.round(w)} W`;
+
+// Panneau d'info : texte + boutons d'action selon ce qui est sélectionné
+let actionMap = {}, actionsKey = '';
+function setInfo(text, actions = []) {
+  $('info-text').textContent = text;
+  const key = JSON.stringify(actions.map(a => [a.label, a.sub, !!a.disabled, a.tone]));
+  actionMap = Object.fromEntries(actions.map((a, i) => [i, a.run]));
+  if (key === actionsKey) return;
+  actionsKey = key;
+  $('info-actions').innerHTML = actions.map((a, i) =>
+    `<button data-i="${i}" class="${a.tone || ''}" ${a.disabled ? 'disabled' : ''}>${a.label}${a.sub ? `<small>${a.sub}</small>` : ''}</button>`).join('');
+}
+$('info-actions').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b || b.disabled) return;
+  const run = actionMap[b.dataset.i]; if (run) run();
+});
+
+function buy(price) {
+  if (S.money < price) { S.banner = { txt: `IL FAUT ${price} $`, life: 1.5, bad: true }; return false; }
+  S.money -= price; return true;
+}
+function sell(list, item, price) {
+  list.splice(list.indexOf(item), 1);
+  const back = Math.round(price * CFG.sellRatio); S.money += back;
+  popups.push({ x: item.c + 0.5, y: item.r, txt: `+${back} $`, life: 1 });
+  S.selected = null;
+}
+
+function infoFor(sel) {
+  const P = S.power;
+  if (S.build) {
+    const { c, r } = S.build;
+    return [`CASE LIBRE\nVentilo : refroidit 3×3\nOnduleur : courant de secours`, [
+      { label: 'VENTILO', sub: `${CFG.fan.price} $`, disabled: S.money < CFG.fan.price, run: () => {
+        if (!buy(CFG.fan.price)) return;
+        const nf = { kind: 'fan', c, r, speed: 2, angle: 0 }; S.fans.push(nf); S.selected = nf; S.build = null;
+        popups.push({ x: c + 0.5, y: r - 0.1, txt: `-${CFG.fan.price} $`, life: 1, bad: true }); } },
+      { label: 'ONDULEUR', sub: `${CFG.power.ups.price} $`, disabled: S.money < CFG.power.ups.price, run: () => {
+        if (!buy(CFG.power.ups.price)) return;
+        const nu = { kind: 'ups', c, r, charge: CFG.power.ups.capacity }; S.upses.push(nu); S.selected = nu; S.build = null;
+        popups.push({ x: c + 0.5, y: r - 0.1, txt: `-${CFG.power.ups.price} $`, life: 1, bad: true }); } },
+    ]];
+  }
+  if (sel === 'panel') {
+    const supply = supplyNow();
+    const state = P.tripped ? 'DISJONCTÉ' : P.outage > 0 ? 'COUPURE' : P.overload > 0 ? 'SURCHARGE !' : 'OK';
+    const acts = [];
+    if (P.tripped) acts.push({ label: 'RÉARMER', tone: 'danger', run: rearm });
+    if (P.upgrades < CFG.power.maxUpgrades) acts.push({ label: `+${CFG.power.upgrade} W`, sub: `${CFG.power.upgradePrice} $`,
+      disabled: S.money < CFG.power.upgradePrice, run: () => { if (buy(CFG.power.upgradePrice)) { P.upgrades++; P.cap += CFG.power.upgrade; } } });
+    return [`TABLEAU — ${state}\n${fmtW(P.demand)} / ${fmtW(supply)}\nAbonnement ${P.upgrades}/${CFG.power.maxUpgrades}`, acts];
+  }
+  if (sel === 'lb') return [`LOAD BALANCER\nMode : ${MODES[S.mode].name}\nFile ${S.lbBuffer.length}/${CFG.lb.buffer} · ${fmtW(CFG.power.lb)}`,
+    [{ label: 'MODE', sub: MODES[(S.mode + 1) % MODES.length].id === 'rr' ? 'tour/tour' : 'moins chargé', run: () => { S.mode = (S.mode + 1) % MODES.length; } }]];
+  if (typeof sel === 'number' && S.servers[sel]) {
+    const sv = S.servers[sel], t = tempAt(SLOT_COLS[sel], SLOT_ROW), f = speedFactor(t);
+    const state = sv.off ? 'ÉTEINT' : P.tripped ? 'HORS TENSION' : sv.crashed > 0 ? `ARRÊT D'URGENCE (${Math.ceil(sv.crashed)} s)` : f < 1 ? `RALENTI ×${f}` : 'OK';
+    return [`SERVEUR ${sel + 1} — ${Math.round(t)} °C\n${state}\nFile ${sv.queue.length}/${CFG.server.queue} · ${fmtW(serverWatts(sv))}`,
+      [{ label: sv.off ? 'ALLUMER' : 'ÉTEINDRE', tone: sv.off ? '' : 'ghost', run: () => {
+        if (!sv.off) { [...sv.cores, ...sv.queue].forEach(() => loseRequest(SLOT_COLS[sel] + 0.5, SLOT_ROW)); sv.cores = []; sv.queue = []; }
+        sv.off = !sv.off; } }]];
+  }
+  if (sel && sel.kind === 'fan') return [`VENTILATEUR — vitesse ${sel.speed}/3\n−${CFG.fan.cool[sel.speed]} °C/s sur 3×3\nConso ${fmtW(CFG.power.fan[sel.speed])}`,
+    [{ label: 'VITESSE', sub: `→ ${(sel.speed + 1) % 4}`, run: () => { sel.speed = (sel.speed + 1) % 4; } },
+     { label: 'VENDRE', sub: `+${Math.round(CFG.fan.price * CFG.sellRatio)} $`, tone: 'ghost', run: () => sell(S.fans, sel, CFG.fan.price) }]];
+  if (sel && sel.kind === 'ups') {
+    const pct = Math.round(sel.charge / CFG.power.ups.capacity * 100);
+    return [`ONDULEUR — ${pct} %\n${P.onUps ? 'EN DÉCHARGE' : pct < 100 ? 'En recharge' : 'Plein'}\nSecours si surcharge/coupure`,
+      [{ label: 'VENDRE', sub: `+${Math.round(CFG.power.ups.price * CFG.sellRatio)} $`, tone: 'ghost', run: () => sell(S.upses, sel, CFG.power.ups.price) }]];
+  }
+  return [DEFAULT_INFO, []];
+}
+
 function updateHud() {
   const minutes = Math.min(1, S.t / CFG.nightSeconds) * 7 * 60;
   const h = (23 + Math.floor(minutes / 60)) % 24, m = Math.floor(minutes % 60);
@@ -472,6 +690,7 @@ function updateHud() {
   $('hud-rep').textContent = `${Math.round(S.rep)} %`;
   $('hud-rep').style.color = S.rep < 30 ? '#FF5050' : S.rep < 60 ? '#FFB020' : '#CFE8FF';
   $('hud-money').textContent = `${Math.floor(S.money)} $`;
+  $('hud-money').style.color = S.money < 0 ? '#FF4D4D' : '';
   const a = S.arrivedWindow.length / 3, p = S.processedWindow.length / 3;
   $('g-flux').style.width = `${a ? Math.min(100, (p / a) * 100) : 100}%`;
   $('g-flux').style.background = a && p / a < 0.8 ? '#FFB020' : '#00DCFF';
@@ -481,19 +700,13 @@ function updateHud() {
   $('g-heat').style.width = `${Math.max(2, Math.min(100, (tmax - CFG.heat.ambient) / (CFG.heat.crash - CFG.heat.ambient) * 100))}%`;
   $('g-heat').style.background = heatRGBA(tmax, 1);
   $('g-heat-txt').textContent = `${Math.round(tmax)} °C max`;
+  const P = S.power, sup = supplyNow(), ratio = sup ? P.demand / sup : 2;
+  $('g-power').style.width = `${Math.max(2, Math.min(100, ratio * 100))}%`;
+  $('g-power').style.background = P.tripped || ratio > 1 ? '#FF4D4D' : ratio > 0.85 ? '#FFB020' : '#00FFAA';
+  $('g-power-txt').textContent = P.tripped ? 'DISJONCTÉ' : P.outage > 0 ? (P.onUps ? 'ONDULEUR' : 'COUPURE') : `${Math.round(P.demand)}/${sup} W`;
 
-  const sel = S.selected;
-  if (sel === 'lb') {
-    $('info').textContent = `LOAD BALANCER — mode : ${MODES[S.mode].name}\nFile ${S.lbBuffer.length}/${CFG.lb.buffer} · Retouchez pour changer de mode.`;
-  } else if (typeof sel === 'number' && S.servers[sel]) {
-    const sv = S.servers[sel];
-    const t = tempAt(SLOT_COLS[sel], SLOT_ROW), f = speedFactor(t);
-    const state = sv.crashed > 0 ? `ARRÊT D'URGENCE (${Math.ceil(sv.crashed)} s)` : f < 1 ? `RALENTI ×${f}` : 'OK';
-    $('info').textContent = `SERVEUR ${sel + 1} — ${Math.round(t)} °C · ${state}\n` +
-      `Cœurs ${sv.cores.length}/${CFG.server.cores} · file ${sv.queue.length}/${CFG.server.queue} · traitées ${sv.processed}`;
-  } else if (sel && sel.speed !== undefined) {
-    $('info').textContent = `VENTILATEUR — vitesse ${sel.speed}/3 · −${CFG.fan.cool[sel.speed]} °C/s sur la zone 3×3\nTouchez-le pour changer de vitesse.`;
-  }
+  const [text, actions] = infoFor(S.selected);
+  setInfo(text, actions);
 }
 
 // ---------- Entrées ----------
@@ -501,44 +714,31 @@ canvas.addEventListener('pointerdown', e => {
   if (!S.running) return;
   const rc = canvas.getBoundingClientRect();
   const c = Math.floor((e.clientX - rc.left - offX) / cell), r = Math.floor((e.clientY - rc.top - offY) / cell);
+  S.build = null;
+  if (c < 0 || r < 0 || c >= CFG.cols || r >= CFG.rows) { S.selected = null; return; }
+  if (r === panel.r && c >= panel.c && c < panel.c + panel.w) { S.selected = 'panel'; return; }
   if (r === lb.r && c >= lb.c && c < lb.c + lb.w) {
     if (S.selected === 'lb') S.mode = (S.mode + 1) % MODES.length;
-    S.selected = 'lb'; S.build = null; return;
+    S.selected = 'lb'; return;
   }
   const i = SLOT_COLS.indexOf(c);
   if (r === SLOT_ROW && i >= 0) {
-    S.build = null;
     if (!S.servers[i]) {
-      if (S.money >= CFG.server.price) {
-        S.money -= CFG.server.price; S.servers[i] = newServer();
+      S.selected = null;
+      if (buy(CFG.server.price)) {
+        S.servers[i] = newServer(); S.selected = i;
         popups.push({ x: c + 0.5, y: SLOT_ROW - 0.1, txt: `-${CFG.server.price} $`, life: 1, bad: true });
-        S.selected = i; updateHud(); $('info').textContent = `Serveur ${i + 1} acheté et branché !`; S.selected = null; return;
       }
-      S.selected = i; $('info').textContent = `Pas assez d'argent : il faut ${CFG.server.price} $.`; S.selected = null; return;
+      return;
     }
     S.selected = i; return;
   }
-  if (c < 0 || r < 0 || c >= CFG.cols || r >= CFG.rows) { S.selected = null; S.build = null; $('info').textContent = DEFAULT_INFO; return; }
   const f = fanAt(c, r);
-  if (f) {                                   // ventilateur : changer de vitesse
-    if (S.selected === f) f.speed = (f.speed + 1) % 4;
-    S.selected = f; S.build = null; return;
-  }
-  if (!isReserved(c, r)) {                   // case libre : 1er appui = aperçu, 2e appui = achat
-    S.selected = null;
-    if (S.build && S.build.c === c && S.build.r === r) {
-      if (S.money >= CFG.fan.price) {
-        S.money -= CFG.fan.price;
-        const nf = { c, r, speed: 2, angle: 0 }; S.fans.push(nf); S.selected = nf; S.build = null;
-        popups.push({ x: c + 0.5, y: r - 0.1, txt: `-${CFG.fan.price} $`, life: 1, bad: true });
-      } else $('info').textContent = `Pas assez d'argent : il faut ${CFG.fan.price} $.`;
-      return;
-    }
-    S.build = { c, r };
-    $('info').textContent = `VENTILATEUR — ${CFG.fan.price} $ · refroidit la zone 3×3 autour de lui.\nTouchez encore cette case pour l'installer.`;
-    return;
-  }
-  S.selected = null; S.build = null; $('info').textContent = DEFAULT_INFO;
+  if (f) { if (S.selected === f) f.speed = (f.speed + 1) % 4; S.selected = f; return; }
+  const u = upsAt(c, r);
+  if (u) { S.selected = u; return; }
+  if (!isReserved(c, r)) { S.selected = null; S.build = { c, r }; return; }
+  S.selected = null;
 });
 $('btn-thermal').addEventListener('click', () => { S.thermal = !S.thermal; $('btn-thermal').classList.toggle('on', S.thermal); });
 
@@ -551,7 +751,7 @@ function endGame(won) {
   $('ov-btn').textContent = 'REJOUER';
   $('overlay').classList.remove('hidden');
 }
-$('ov-btn').addEventListener('click', () => { const th = S.thermal; newGame(); S.thermal = th; $('info').textContent = DEFAULT_INFO; $('overlay').classList.add('hidden'); });
+$('ov-btn').addEventListener('click', () => { const th = S.thermal; newGame(); S.thermal = th; $('overlay').classList.add('hidden'); });
 
 // ---------- Boucle ----------
 let last = performance.now();
@@ -564,6 +764,5 @@ function loop(now) {
 
 new ResizeObserver(resize).observe(document.getElementById('stage'));
 newGame(); S.running = false; S.thermal = false;
-$('info').textContent = DEFAULT_INFO;
 $('overlay').classList.remove('hidden');
 resize(); requestAnimationFrame(loop);

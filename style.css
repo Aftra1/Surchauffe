@@ -23,7 +23,7 @@ body { display: flex; flex-direction: column; gap: 8px; padding: calc(env(safe-a
 .gauge { display: grid; grid-template-columns: 58px 1fr auto; align-items: center; gap: 10px; font-size: 11px; font-variant-numeric: tabular-nums; }
 .bar { height: 8px; background: var(--bay-empty); border-radius: 4px; overflow: hidden; box-shadow: inset 0 0 0 1px #16203D; }
 .bar > div { height: 100%; width: 0; background: var(--accent-cyan); border-radius: 4px; box-shadow: 0 0 10px currentColor; transition: width .25s ease, background .25s; }
-#g-flux-txt, #g-heat-txt { color: var(--text-dim); width: 96px; text-align: right; white-space: nowrap; }
+#g-flux-txt, #g-heat-txt, #g-power-txt { color: var(--text-dim); width: 96px; text-align: right; white-space: nowrap; }
 #btn-thermal { flex: none; width: 46px; height: 46px; display: grid; place-items: center; background: var(--bay-empty); border: 1px solid #24335C; border-radius: 10px; transition: background .2s, box-shadow .2s, border-color .2s; }
 #btn-thermal img { width: 26px; height: 26px; }
 #btn-thermal.on { background: #2A1420; border-color: #FF3B2F; box-shadow: 0 0 16px rgba(255,59,47,.45); }
@@ -33,7 +33,7 @@ body { display: flex; flex-direction: column; gap: 8px; padding: calc(env(safe-a
 #game { position: absolute; inset: 0; width: 100%; height: 100%; }
 
 /* Panneau d'info */
-#info { flex: none; height: 78px; overflow: hidden; padding: 10px 12px; background: var(--chassis-dark); border: 1px solid #1B2648; border-left: 3px solid var(--accent-violet); border-radius: 10px; font-size: 12px; line-height: 1.55; color: #9FB6DA; white-space: pre-line; }
+#info { flex: none; height: 84px; overflow: hidden; display: flex; gap: 10px; align-items: center; padding: 8px 8px 8px 12px; background: var(--chassis-dark); border: 1px solid #1B2648; border-left: 3px solid var(--accent-violet); border-radius: 10px; font-size: 12px; line-height: 1.55; color: #9FB6DA; white-space: pre-line; }
 
 /* Écran de début / fin */
 #overlay { position: fixed; inset: 0; background: radial-gradient(ellipse at center, rgba(11,16,32,.82), rgba(5,7,15,.96)); backdrop-filter: blur(3px); display: flex; align-items: center; justify-content: center; z-index: 10; }
@@ -43,3 +43,13 @@ body { display: flex; flex-direction: column; gap: 8px; padding: calc(env(safe-a
 .panel p { font-size: 13px; line-height: 1.65; color: #9FB6DA; margin-bottom: 22px; white-space: pre-line; }
 .panel button { font: inherit; font-weight: 800; font-size: 14px; letter-spacing: 2px; color: var(--room-bg); background: var(--accent-cyan); border: 0; border-radius: 10px; padding: 14px 18px; width: 100%; box-shadow: 0 0 24px rgba(0,220,255,.35); }
 .panel button:active { transform: scale(.98); }
+
+#info-text { flex: 1; min-width: 0; font-size: 11.5px; line-height: 1.5; }
+#info-actions { flex: none; display: flex; flex-direction: column; gap: 6px; }
+#info-actions:empty { display: none; }
+#info-actions button { font: inherit; font-size: 11px; font-weight: 800; letter-spacing: 1px; color: var(--room-bg); background: var(--accent-cyan); border: 0; border-radius: 8px; padding: 6px 10px; min-width: 104px; display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+#info-actions button small { font-size: 10px; font-weight: 600; opacity: .8; }
+#info-actions button.ghost { background: transparent; color: var(--text); box-shadow: inset 0 0 0 1px #3B5088; }
+#info-actions button.danger { background: var(--accent-red); color: #fff; box-shadow: 0 0 14px rgba(255,77,77,.5); }
+#info-actions button:disabled { opacity: .35; }
+#info-actions button:active { transform: scale(.97); }

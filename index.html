@@ -13,7 +13,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=6">
+<link rel="stylesheet" href="style.css?v=8">
 </head>
 <body>
   <header id="hud">
@@ -25,23 +25,25 @@
     <div class="gauge-list">
       <div class="gauge"><span class="lbl">FLUX</span><div class="bar"><div id="g-flux"></div></div><span id="g-flux-txt">0/0</span></div>
       <div class="gauge"><span class="lbl">CHALEUR</span><div class="bar"><div id="g-heat"></div></div><span id="g-heat-txt">22 °C</span></div>
+      <div class="gauge"><span class="lbl">ÉNERGIE</span><div class="bar"><div id="g-power"></div></div><span id="g-power-txt">0 W</span></div>
     </div>
     <button id="btn-thermal" aria-label="Vue thermique"><img src="assets/sprites/thermique.svg" alt=""></button>
   </div>
   <main id="stage"><canvas id="game"></canvas></main>
-  <footer id="info"></footer>
+  <footer id="info"><div id="info-text"></div><div id="info-actions"></div></footer>
 
   <div id="overlay" class="hidden">
     <div class="panel">
       <h1 id="ov-title">SURCHAUFFE</h1>
       <p id="ov-text">Admin de nuit. Fais passer les requêtes avant qu&#39;elles expirent.
 Achète des serveurs, règle le load balancer
-et installe des ventilateurs avant que ça chauffe.</p>
+installe des ventilateurs avant que ça chauffe
+et surveille l'électricité : coupure prévue vers 3 h…</p>
       <button id="ov-btn">COMMENCER LA NUIT</button>
     </div>
   </div>
 
-  <script src="game.js?v=6"></script>
+  <script src="game.js?v=8"></script>
   <script>
     if ('serviceWorker' in navigator) {
       // Quand une nouvelle version du jeu est installée, on recharge une fois pour l'utiliser en entier

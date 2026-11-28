@@ -1,0 +1,15 @@
+<svg width="128" height="64" viewBox="0 0 128 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+<rect x="2" y="6" width="124" height="56" rx="9" fill="#05070F"/>
+<rect x="2.75" y="3.75" width="122.5" height="54.5" rx="8.25" fill="#0D1326" stroke-width="1.5" stroke="#FFB020"/>
+<rect x="6" y="5" width="116" height="3" rx="1.5" fill="#2A3866"/>
+<rect x="8.5" y="12.5" width="73" height="23" rx="2.5" fill="#080D1C" stroke="#3B5088"/>
+<g clip-path="url(#c)">
+<rect x="8" y="42" width="74" height="10" rx="2" fill="#05070F"/>
+<path d="M0 52H4L10 42H6L0 52ZM8 52H12L18 42H14L8 52ZM16 52H20L26 42H22L16 52ZM24 52H28L34 42H30L24 52ZM32 52H36L42 42H38L32 52ZM40 52H44L50 42H46L40 52ZM48 52H52L58 42H54L48 52ZM56 52H60L66 42H62L56 52ZM64 52H68L74 42H70L64 52ZM72 52H76L82 42H78L72 52ZM80 52H84L90 42H86L80 52Z" fill="#FFB020"/>
+</g>
+<rect x="90.5" y="10.5" width="27" height="43" rx="4.5" fill="#1A2340" stroke="#3B5088"/>
+<rect x="100" y="15" width="8" height="34" rx="3" fill="#080D1C"/>
+<path d="M112 5.5L106 13H110L107 19L114 10.5H110L112 5.5Z" fill="#FFB020"/>
+<rect x="60" y="58" width="8" height="5" rx="1.5" fill="#FFB020"/>
+<defs><clipPath id="c"><rect x="8" y="42" width="74" height="10" rx="2" fill="white"/></clipPath></defs>
+</svg>
