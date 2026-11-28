@@ -6,7 +6,7 @@ const CFG = {
   cols: 6, rows: 12,          // 12 rangées au maximum ; 9 visibles avant l'agrandissement
   dayLength: 360,             // secondes réelles pour 24 h de jeu (1 heure de jeu = 15 s)
   // Utilisateurs : ils font le trafic, et ils viennent (ou partent) selon la qualité du service
-  users: { start: 25, perReq: 50,          // 50 utilisateurs = 1 requête/s en moyenne
+  users: { start: 40, perReq: 50,          // 50 utilisateurs = 1 requête/s en moyenne
            gainFast: 0.02, gainSlow: 0.005, lossLost: 0.4, lossOffline: 0.5, min: 10 },
   slotPrices: [0, 250, 2000, 8000, 20000, 45000, 90000, 160000], // prix des emplacements de serveur (le 1er est offert)
   roomPrice: 25000,                        // agrandir la salle : 2e rangée de 4 serveurs
@@ -56,6 +56,7 @@ const CFG = {
       { type: 'bug', users: 150, dur: 20 },
       { type: 'vip', users: 300, dur: 8 },
       { type: 'leak', users: 0 },
+      { type: 'promo', users: 400, dur: 40 },
     ],
   },
   eventWarn: 5,
@@ -264,6 +265,8 @@ const RESEARCH = [
   { id: 'dcopt',    name: 'Datacenter optimisé',  txt: 'Datacenter +25 % de débit',              cost: 4 },
   { id: 'aiopt',    name: 'Modèles compressés',   txt: 'Requêtes IA ×1,5 $',                     cost: 5 },
 ];
+// coup de pouce de lancement : les nouveaux clients arrivent jusqu'à 5× plus vite au début, l'effet disparaît vers 500 clients
+const launchBoost = () => S && S.users < 500 ? 1 + 4 * (1 - S.users / 500) : 1;
 const hasRes = id => S && (S.research || []).includes(id);
 const lvl = id => (S.upg && S.upg[id]) || 0;
 const upgCost = u => Math.round(u.cost * Math.pow(u.growth, lvl(u.id)));
@@ -373,40 +376,81 @@ function expandRoom() {
 // ---------- Contrats clients ----------
 const CONTRACT = { first: 240, every: [180, 300], offerTime: 120, minUsers: 50, graceBad: 30 };
 const CLIENT_NAMES = ['ShopMax', 'StreamFlix', 'BanqueÉclair', 'GameHub', 'InfoDirect', 'MétéoPlus', 'PixelStudio', 'LivrExpress', 'MusiCloud', 'SantéConnect'];
+// Clients : jusqu'à 3 contrats en même temps, chacun avec une personnalité ; certains ont une pénalité en cas d'échec
+const TRAITS = {
+  exigeant: { name: 'Exigeant',    txt: 'satisfaction +5 %, prime ×1,3' },
+  patient:  { name: 'Patient',     txt: 'tolère 2× plus longtemps une baisse' },
+  payeur:   { name: 'Gros payeur', txt: 'plus de clients, prime ×1,5' },
+  presse:   { name: 'Pressé',      txt: 'contrat plus court, prime ×1,2' },
+};
+const CLIENT_COLORS = ['#3BA0FF', '#00FFAA', '#FFB020', '#FF5CC8', '#B98CFF', '#2FE0C8', '#FF8A3D'];
+const contracts = () => S.contracts || (S.contracts = []);
+const contractSlots = () => S.users >= 3000 ? 3 : S.users >= 800 ? 2 : 1;
+function newContract() {
+  const tk = Object.keys(TRAITS)[Math.floor(Math.random() * 4)];
+  let extra = Math.round(Math.max(20, S.users * (0.2 + Math.random() * 0.15)));
+  let minSat = [80, 85, 90][Math.floor(Math.random() * 3)], dur = 360 + Math.round(Math.random() * 4) * 60, mult = 1;
+  if (tk === 'exigeant') { minSat = Math.min(95, minSat + 5); mult = 1.3; }
+  if (tk === 'payeur') { extra = Math.round(extra * 1.3); mult = 1.5; }
+  if (tk === 'presse') { dur = Math.round(dur * 0.6); mult = 1.2; }
+  let reward = Math.round(extra * dur / 60 * 3 * (1 + (minSat - 80) / 20) * mult), penalty = 0;
+  if (Math.random() < 0.3) { reward *= 2; penalty = Math.round(reward * 0.4); }       // contrat à pénalité
+  const name = CLIENT_NAMES[Math.floor(Math.random() * CLIENT_NAMES.length)];
+  return { id: Math.random().toString(36).slice(2, 8), state: 'offer', name, trait: tk, color: CLIENT_COLORS[Math.floor(Math.random() * CLIENT_COLORS.length)],
+           extra, minSat, dur, left: dur, reward, penalty, expire: CONTRACT.offerTime, bad: 0 };
+}
 function stepContracts(dt) {
-  const K = S.contract;
-  if (!K && S.t >= S.nextContract && S.users >= CONTRACT.minUsers) {
-    const extra = Math.round(Math.max(20, S.users * (0.25 + Math.random() * 0.2)));
-    const minSat = [80, 85, 90][Math.floor(Math.random() * 3)], dur = 360 + Math.round(Math.random() * 4) * 60;
-    S.contract = { state: 'offer', name: CLIENT_NAMES[Math.floor(Math.random() * CLIENT_NAMES.length)], extra, minSat, dur, left: dur,
-                   reward: Math.round(extra * dur / 60 * 3 * (1 + (minSat - 80) / 20)), expire: CONTRACT.offerTime, bad: 0 };
-    S.banner = { txt: `NOUVEAU CONTRAT : ${S.contract.name} (voir le menu)`, life: 3.5 };
-    sfx('offer');
-    return;
+  const L = contracts();
+  if (L.length < contractSlots() && S.t >= S.nextContract && S.users >= CONTRACT.minUsers) {
+    const K = newContract(); L.push(K); S.nextContract = S.t + rand(CONTRACT.every);
+    S.banner = { txt: `NOUVEAU CONTRAT : ${K.name}${K.penalty ? ' (À PÉNALITÉ)' : ''} — VOIR LE MENU`, life: 3.5 }; sfx('offer');
   }
-  if (!K) return;
-  if (K.state === 'offer' && (K.expire -= dt) <= 0) { S.contract = null; S.nextContract = S.t + rand(CONTRACT.every); return; }
-  if (K.state !== 'active') return;
-  K.left -= dt;
-  K.bad = S.rep < K.minSat ? K.bad + dt : 0;
-  if (K.bad >= CONTRACT.graceBad) {                    // contrat rompu
-    S.users = Math.max(CFG.users.min, S.users - K.extra * 0.25);
-    S.banner = { txt: `CONTRAT ROMPU : ${K.name} PART (−${fmtN(K.extra * 0.25)} clients)`, life: 4, bad: true }; sfx('alarm');
-    S.stats.contractsFailed = (S.stats.contractsFailed || 0) + 1;
-    S.contract = null; S.nextContract = S.t + rand(CONTRACT.every); return;
+  for (const K of [...L]) {
+    const drop = () => L.splice(L.indexOf(K), 1);
+    if (K.state === 'offer') { if ((K.expire -= dt) <= 0) drop(); continue; }
+    K.left -= dt;
+    K.bad = S.rep < K.minSat ? K.bad + dt : 0;
+    if (K.bad >= CONTRACT.graceBad * (K.trait === 'patient' ? 2 : 1)) {       // contrat rompu
+      S.users = Math.max(CFG.users.min, S.users - K.extra * 0.25);
+      if (K.penalty) { S.money -= K.penalty; S.stats.bills += K.penalty; }
+      S.banner = { txt: `CONTRAT ROMPU : ${K.name} PART (−${fmtN(K.extra * 0.25)} clients${K.penalty ? `, −${fmtN(K.penalty)} $` : ''})`, life: 4, bad: true }; sfx('alarm');
+      S.stats.contractsFailed = (S.stats.contractsFailed || 0) + 1; drop(); continue;
+    }
+    if (K.left <= 0) {                                    // contrat réussi
+      S.money += K.reward; S.stats.earned += K.reward; S.users += K.extra * 0.5;
+      S.banner = { txt: `CONTRAT RÉUSSI : +${fmtN(K.reward)} $ ET +${fmtN(K.extra * 0.5)} CLIENTS`, life: 4 }; sfx('goal');
+      S.stats.contractsDone = (S.stats.contractsDone || 0) + 1; drop();
+    }
   }
-  if (K.left <= 0) {                                    // contrat réussi
-    S.money += K.reward; S.stats.earned += K.reward; S.users += K.extra * 0.5;
-    S.banner = { txt: `CONTRAT RÉUSSI : +${fmtN(K.reward)} $ ET +${fmtN(K.extra * 0.5)} CLIENTS`, life: 4 }; sfx('goal');
-    S.stats.contractsDone = (S.stats.contractsDone || 0) + 1;
-    S.contract = null; S.nextContract = S.t + rand(CONTRACT.every);
-  }
+  stepInvestor(dt); stepRival(dt);
+}
+// ---------- Investisseurs : de l'argent tout de suite contre un objectif de clients ----------
+function stepInvestor(dt) {
+  const I = S.investor;
+  if (!I) { if (S.users >= 500 && S.t >= (S.nextInvestor ?? 1200)) {
+      S.investor = { state: 'offer', name: ['Capital Nova', 'Fonds Orion', 'Atlas Ventures', 'Banque Lumière'][Math.floor(Math.random() * 4)],
+        amount: Math.max(5000, Math.round(incomePerHour() * 0.4 / 100) * 100), goal: Math.round(S.users * 1.25 / 10) * 10, time: 900, left: 900, expire: 120 };
+      S.banner = { txt: `UN INVESTISSEUR TE PROPOSE ${fmtN(S.investor.amount)} $ (MENU → CONTRATS)`, life: 3.5 }; sfx('offer'); }
+    return; }
+  const end = () => { S.investor = null; S.nextInvestor = S.t + 1200 + Math.random() * 900; };
+  if (I.state === 'offer') { if ((I.expire -= dt) <= 0) end(); return; }
+  I.left -= dt;
+  if (S.users >= I.goal) { S.banner = { txt: `OBJECTIF ATTEINT : ${I.name} EST RAVI, L'ARGENT EST À TOI`, life: 3.5 }; sfx('goal'); S.stats.investOk = (S.stats.investOk || 0) + 1; end(); }
+  else if (I.left <= 0) { const back = Math.round(I.amount * 1.5); S.money -= back; S.stats.bills += back; S.banner = { txt: `OBJECTIF MANQUÉ : TU REMBOURSES ${fmtN(back)} $ À ${I.name}`, life: 4, bad: true }; end(); }
+}
+// ---------- Concurrent : il te prend des clients quand ta qualité baisse (ou pendant ses promos) ----------
+function stepRival(dt) {
+  if (S.users < 200) return;
+  const R2 = S.rival || (S.rival = { name: 'NimbusHost', stolen: 0, promo: 0 });
+  if (R2.promo > 0) R2.promo -= dt;
+  const rate = (S.rep < 80 ? 0.0005 * (80 - S.rep) / 20 : 0) + (R2.promo > 0 ? 0.0003 : 0);
+  if (rate > 0) { const n = S.users * rate * dt; S.users = Math.max(CFG.users.min, S.users - n); R2.stolen += n; }
 }
 const rand = ([a, b]) => a + Math.random() * (b - a);
 // capacité théorique de l'usine (requêtes/s) et charge au pic de la journée avec le contrat
 const capacity = () => S.servers.reduce((a, sv) => a + (sv && !sv.off ? coresN() / processT() * levelSpeed(sv) : 0), 0);
 const peakLoad = extra => (S.users + extra) / CFG.users.perReq * 1.2;
-const contractUsers = () => (S.contract && S.contract.state === 'active' ? S.contract.extra : 0);
+const contractUsers = () => contracts().reduce((a, K) => a + (K.state === 'active' ? K.extra : 0), 0);
 
 const subPrice = () => { const n = S.power.upgrades; return Math.round(CFG.power.upgradePrice * Math.pow(CFG.power.upgradeGrowth, Math.min(n, 10)) * Math.pow(1.3, Math.max(0, n - 10))); };
 
@@ -546,6 +590,7 @@ const EVENT_TXT = {
   bug: 'BUG LOGICIEL SUR UN SERVEUR (touche-le pour corriger)',
   vip: 'GROS CLIENT VIP : RAFALE DE PAIEMENTS ×3 $',
   leak: 'FUITE D\'EAU SUR UN CLIMATISEUR !',
+  promo: 'LE CONCURRENT LANCE UNE PROMO',
 };
 function startEvent(e) {
   if (e.type === 'bug') {
@@ -553,6 +598,7 @@ function startEvent(e) {
     const i = ids[Math.floor(Math.random() * ids.length)]; S.servers[i].bug = e.dur;
     S.banner = { txt: `BUG SUR LE SERVEUR ${i + 1} : IL TOURNE 2× MOINS VITE — TOUCHE-LE`, life: 4, bad: true }; return;
   }
+  if (e.type === 'promo') { (S.rival || (S.rival = { name: 'NimbusHost', stolen: 0, promo: 0 })).promo = e.dur; S.banner = { txt: `${S.rival.name} LANCE UNE PROMO : GARDE TA SATISFACTION AU TOP !`, life: 3.5, bad: true }; return; }
   if (e.type === 'leak') {                        // la clim fuit : les serveurs proches s'usent d'un coup
     const a = S.acs[Math.floor(Math.random() * S.acs.length)]; if (!a) return;
     let n = 0; S.servers.forEach((sv, i) => { if (sv && Math.abs(SLOTS[i].r - a.r) <= 1 && Math.abs(SLOTS[i].c - a.c) <= 2) { sv.wear = Math.min(99, (sv.wear || 0) + 25); n++; } });
@@ -964,7 +1010,7 @@ function step(dt) {
       S.money += g; S.stats.earned += g;
       S.processed++; sv.processed++; sv.earned = (sv.earned || 0) + g;
       S.processedWindow.push(S.t);
-      const U = CFG.users, mk = Math.pow(1.15, lvl('marketing')) * shareUsers() * (hasRes('viral') ? 1.2 : 1);
+      const U = CFG.users, mk = Math.pow(1.15, lvl('marketing')) * shareUsers() * (hasRes('viral') ? 1.2 : 1) * launchBoost();
       S.users += (fast ? U.gainFast : U.gainSlow) * mk;
       S.rep += ((fast ? 100 : 60) - S.rep) * 0.005;   // satisfaction lissée sur ~200 requêtes
       if (Math.random() < 0.3) popups.push({ x, y: y - 0.1, txt: `+${g.toFixed(g % 1 ? 2 : 0).replace('.', ',')} $`, life: 0.7 });
@@ -991,12 +1037,12 @@ function step(dt) {
 function serveFromDC(q) {
   const g = gainPerReq() * REQ[q.type || 'web'].gain * CFG.dc.margin; S.money += g; S.stats.earned += g; S.processed++; S.processedWindow.push(S.t);
   S.dc.served = (S.dc.served || 0) + 1; S.dc.flash = 0.3;
-  S.users += CFG.users.gainFast * Math.pow(1.15, lvl('marketing')) * shareUsers(); S.rep += (100 - S.rep) * 0.005;
+  S.users += CFG.users.gainFast * Math.pow(1.15, lvl('marketing')) * shareUsers() * launchBoost(); S.rep += (100 - S.rep) * 0.005;
 }
 function serveFromCache(q) {                     // le cache répond tout de suite, sans serveur
   const g = gainPerReq() * 1.5; S.money += g; S.stats.earned += g; S.processed++; S.processedWindow.push(S.t);
   S.stats.cacheHits = (S.stats.cacheHits || 0) + 1;
-  S.users += CFG.users.gainFast * Math.pow(1.15, lvl('marketing')) * shareUsers(); S.rep += (100 - S.rep) * 0.005;
+  S.users += CFG.users.gainFast * Math.pow(1.15, lvl('marketing')) * shareUsers() * launchBoost(); S.rep += (100 - S.rep) * 0.005;
 }
 function rescue(q) {                              // module Sauvegarde : la requête repart au load balancer
   if (!q || !gearOf('backup').length || S.lbBuffer.length >= lbBufferN()) return false;
@@ -1431,7 +1477,18 @@ function label(t, x, y, color, size, alpha = 1, bold = true) {
 
 // ---------- HUD ----------
 const $ = id => document.getElementById(id);
-const DEFAULT_INFO = 'Touchez un module : état + actions.\nTouchez une case vide du sol\npour y installer un équipement.';
+const REVIEWS = {
+  good: [['Site ultra rapide, rien à redire !', 'Léa'], ['Jamais eu une coupure, bravo.', 'Karim'], ['Mon shop tourne nickel.', 'Inès'], ['Le meilleur hébergeur du coin.', 'Tom'], ['Paiements instantanés, top.', 'Sarah']],
+  mid:  [['Parfois un peu lent le soir…', 'Hugo'], ['Correct, sans plus.', 'Nina'], ['Quelques pages qui rament.', 'Yanis']],
+  bad:  [['Mon site est encore tombé !!', 'Paul'], ['Je pars chez NimbusHost.', 'Chloé'], ['Lent, lent, lent.', 'Max'], ['Remboursez-moi.', 'Julie']],
+};
+let reviewIdx = 0, reviewAt = 0;
+function review() {
+  const set = S.rep >= 85 ? REVIEWS.good : S.rep >= 60 ? REVIEWS.mid : REVIEWS.bad;
+  if (performance.now() > reviewAt) { reviewIdx = Math.floor(Math.random() * 100); reviewAt = performance.now() + 7000; }
+  const [t, n] = set[reviewIdx % set.length]; return `${S.rep >= 85 ? '★★★★★' : S.rep >= 60 ? '★★★☆☆' : '★☆☆☆☆'} « ${t} » — ${n}`;
+}
+const DEFAULT_INFO = 'Touchez un module ou une case vide du sol.';
 const fmtW = w => `${Math.round(w)} W`;
 const fmtN = n => (n >= 1e6 ? (n / 1e6).toFixed(2) + 'M' : n >= 1e4 ? (n / 1e3).toFixed(1) + 'k' : Math.floor(n).toString()).replace('.', ',');
 
@@ -1578,7 +1635,7 @@ function infoFor(sel) {
     return [`ONDULEUR — ${pct} %\n${P.onUps ? 'EN DÉCHARGE' : pct < 100 ? 'En recharge' : 'Plein'}\nSecours si surcharge/coupure`,
       [{ label: 'VENDRE', sub: `+${Math.round((sel.paid || CFG.power.ups.price) * CFG.sellRatio)} $`, tone: 'ghost', run: () => sell(S.upses, sel, sel.paid || CFG.power.ups.price) }]];
   }
-  return [DEFAULT_INFO, []];
+  return [`${DEFAULT_INFO.split('\n')[0]}\n${review()}`, []];
 }
 
 function updateHud() {
@@ -1591,7 +1648,7 @@ function updateHud() {
   if (menuOpen) renderMenu();
   if (S.build && !$('build').classList.contains('hidden')) renderBuild();
   const canBuy = (!S.expanded && S.money >= CFG.roomPrice) || UPGRADES.some(u => lvl(u.id) < u.max && S.money >= upgCost(u));
-  $('btn-menu').classList.toggle('badge', canBuy || S.newAch || (S.contract && S.contract.state === 'offer'));
+  $('btn-menu').classList.toggle('badge', canBuy || S.newAch || contracts().some(K => K.state === 'offer') || (S.investor && S.investor.state === 'offer'));
   $('hud-money').textContent = `${S.money < 0 ? '−' : ''}${fmtN(Math.abs(S.money))} $`;
   $('hud-money').style.color = S.money < 0 ? '#FF4D4D' : '';
   const a = S.arrivedWindow.length / 3, p = S.processedWindow.length / 3;
@@ -1747,20 +1804,21 @@ function renderMenu() {
         `<small>${fmtN(Math.min(g.cur(), g.goal))} / ${fmtN(g.goal)}</small></div>`;
     }).join('') + (open.length ? '' : '<p class="opt">Tous les objectifs sont atteints. Bravo !</p>');
   } else if (menuTab === 'contracts') {
-    const K = S.contract;
-    if (!K) html = `<p class="opt">Aucune offre pour l'instant.<br>Les gros clients proposent des contrats quand tu as au moins ${CONTRACT.minUsers} clients.` +
-      `<br><br>Contrats réussis : ${S.stats.contractsDone || 0} · rompus : ${S.stats.contractsFailed || 0}</p>`;
-    else {
-      const info = `<div class="goal-top"><b>${K.name}</b><span>+${fmtN(K.reward)} $</span></div>` +
-        `<small>+${fmtN(K.extra)} clients pendant ${Math.round(K.dur / 60)} min · satisfaction ≥ ${K.minSat} %<br>Si tu tiens : la prime + la moitié de ses clients restent.<br>Si la satisfaction reste sous ${K.minSat} % plus de ${CONTRACT.graceBad} s : rompu, tu perds ${fmtN(K.extra * 0.25)} clients.<br>Charge au pic avec ce contrat : <b class="${peakLoad(K.extra) > capacity() * 0.8 ? 'warn' : 'okc'}">${peakLoad(K.extra).toFixed(1).replace('.', ',')} req/s</b> · ta capacité ≈ ${capacity().toFixed(0)} req/s</small>`;
-      if (K.state === 'offer') html = `<div class="goal contract">${info}<p class="opt">Offre valable encore ${Math.ceil(K.expire)} s</p>` +
-        `<div class="row2"><button data-k="yes">ACCEPTER</button><button data-k="no" class="ghost">REFUSER</button></div></div>`;
-      else {
-        const pct = 100 - K.left / K.dur * 100;
-        html = `<div class="goal contract">${info}<div class="bar"><div style="width:${pct.toFixed(1)}%"></div></div>` +
-          `<small>Reste ${fmtDur(K.left)} · satisfaction actuelle ${Math.round(S.rep)} %${K.bad > 0 ? ` · <b class="warn">sous le seuil depuis ${Math.ceil(K.bad)} s !</b>` : ''}</small></div>`;
-      }
-    }
+    const L = contracts();
+    const card = K => {
+      const T2 = TRAITS[K.trait] || TRAITS.patient, logo = `<span class="logo" style="background:${K.color || '#3BA0FF'}">${K.name.slice(0, 2).toUpperCase()}</span>`;
+      const info = `<div class="goal-top"><b>${logo}${K.name}</b><span>+${fmtN(K.reward)} $</span></div>` +
+        `<small><b class="trait">${T2.name}</b> — ${T2.txt}${K.penalty ? ` · <b class="warn">À PÉNALITÉ : −${fmtN(K.penalty)} $ si rompu</b>` : ''}<br>+${fmtN(K.extra)} clients pendant ${Math.round(K.dur / 60)} min · satisfaction ≥ ${K.minSat} %<br>Si la satisfaction reste sous ${K.minSat} % plus de ${CONTRACT.graceBad * (K.trait === 'patient' ? 2 : 1)} s : rompu, −${fmtN(K.extra * 0.25)} clients.<br>Charge au pic avec ce contrat : <b class="${peakLoad(K.extra) > capacity() * 0.8 ? 'warn' : 'okc'}">${peakLoad(K.extra).toFixed(1).replace('.', ',')} req/s</b> · ta capacité ≈ ${capacity().toFixed(0)} req/s</small>`;
+      if (K.state === 'offer') return `<div class="goal contract">${info}<p class="opt">Offre valable encore ${Math.ceil(K.expire)} s</p><div class="row2"><button data-k="yes:${K.id}">ACCEPTER</button><button data-k="no:${K.id}" class="ghost">REFUSER</button></div></div>`;
+      return `<div class="goal contract">${info}<div class="bar"><div style="width:${(100 - K.left / K.dur * 100).toFixed(1)}%"></div></div><small>Reste ${fmtDur(K.left)} · satisfaction ${Math.round(S.rep)} %${K.bad > 0 ? ` · <b class="warn">sous le seuil depuis ${Math.ceil(K.bad)} s !</b>` : ''}</small></div>`;
+    };
+    const I = S.investor;
+    const inv = I ? `<div class="goal shop"><div class="goal-top"><b>Investisseur : ${I.name}</b><span>${fmtN(I.amount)} $</span></div><small>Il te donne ${fmtN(I.amount)} $ tout de suite si tu atteins ${fmtN(I.goal)} clients en ${Math.round(I.time / 60)} min. Sinon tu lui rends 150 % (${fmtN(I.amount * 1.5)} $).</small>` +
+      (I.state === 'offer' ? `<p class="opt">Offre valable encore ${Math.ceil(I.expire)} s</p><div class="row2"><button data-inv="yes">ACCEPTER</button><button data-inv="no" class="ghost">REFUSER</button></div>` : `<div class="bar"><div style="width:${Math.min(100, S.users / I.goal * 100).toFixed(1)}%"></div></div><small>${fmtN(S.users)} / ${fmtN(I.goal)} clients · reste ${fmtDur(I.left)}</small>`) + `</div>` : '';
+    const R2 = S.rival;
+    const rival = R2 ? `<div class="goal"><div class="goal-top"><b>Concurrent : ${R2.name}</b><span class="warn">−${fmtN(R2.stolen)} clients</span></div><small>${R2.promo > 0 ? '<b class="warn">PROMO EN COURS : il attire tes clients !</b><br>' : ''}Il te prend des clients quand ta satisfaction passe sous 80 %.</small></div>` : '';
+    html = (L.length ? L.map(card).join('') : `<p class="opt">Aucune offre pour l'instant. Les gros clients proposent des contrats dès ${CONTRACT.minUsers} clients (2 en même temps dès 800 clients, 3 dès 3 000).</p>`) +
+      inv + rival + `<p class="opt">Contrats réussis : ${S.stats.contractsDone || 0} · rompus : ${S.stats.contractsFailed || 0}</p>`;
   } else if (menuTab === 'ach') {
     S.newAch = false;
     html = `<p class="opt">${META.ach.length} / ${ACH.length} succès débloqués · ils restent même après une entrée en bourse</p><div class="achs">` + ACH.map(a => {
@@ -1785,7 +1843,7 @@ function renderMenu() {
       ['Jour', dayNumber()], ['Objectifs', `${S.goalsDone.length}/${GOALS.length}`], ['Actions (bourse)', `${META.shares} · ${META.ipos} entrée(s)`], ['Clients', fmtN(S.users)], ['Record de clients', fmtN(st.maxUsers)],
       ['Satisfaction', Math.round(S.rep) + ' %'], ['Requêtes traitées', fmtN(S.processed)], ['Requêtes perdues', fmtN(S.lost)], ...Object.keys(REQ).filter(t => (S.stats.lostBy || {})[t]).map(t => [`· dont ${REQ[t].name}`, fmtN(S.stats.lostBy[t])]),
       ['Revenus actuels (net)', `${fmtN(Math.max(0, incomePerHour()))} $/h`], ['Argent gagné', fmtN(st.earned) + ' $'], ['Factures d\'électricité', fmtN(st.bills) + ' $'], ['Économisé grâce au solaire', fmtN(st.solarSaved || 0) + ' $'],
-      ['Surchauffes', st.crashes], ['Pannes (usure)', st.breakdowns || 0], ['Bridages (chaleur)', st.throttles || 0], ['Réparations', st.repairs || 0], ['Missions du jour réussies', st.missions || 0], ['Bugs corrigés', st.bugsFixed || 0], ['Achats du gestionnaire', st.autoBuys || 0], ['Disjoncteur sauté', st.trips], ['Température max', Math.round(st.maxTemp) + ' °C'],
+      ['Surchauffes', st.crashes], ['Pannes (usure)', st.breakdowns || 0], ['Bridages (chaleur)', st.throttles || 0], ['Réparations', st.repairs || 0], ['Missions du jour réussies', st.missions || 0], ['Clients pris par le concurrent', fmtN(S.rival ? S.rival.stolen : 0)], ['Bugs corrigés', st.bugsFixed || 0], ['Achats du gestionnaire', st.autoBuys || 0], ['Disjoncteur sauté', st.trips], ['Température max', Math.round(st.maxTemp) + ' °C'],
       ['Attaques bloquées', `${st.ddosBlocked}/${st.ddosTotal}`],
     ];
     html = chartSVG() + `<table>${rows.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</table>`;
@@ -1873,9 +1931,17 @@ $('menu-body').addEventListener('click', e => {
   }
   if (b.dataset.perk) { const pk = PERKS.find(x => x.id === b.dataset.perk); if (pk && !hasPerk(pk.id) && META.points >= pk.cost) { META.points -= pk.cost; META.perks.push(pk.id); saveMeta(); S.banner = { txt: `BONUS DÉBLOQUÉ : ${pk.name.toUpperCase()} (prochaine partie)`, life: 3 }; sfx('goal'); } }
   if (b.dataset.rename) { const v = $('opt-name').value.trim(); if (v) { META.company = v.slice(0, 24); saveMeta(); $('menu-title').textContent = companyName().toUpperCase(); S.banner = { txt: `NOUVEAU NOM : ${companyName().toUpperCase()}`, life: 2.5 }; } }
-  if (b.dataset.k && S.contract && S.contract.state === 'offer') {
-    if (b.dataset.k === 'yes') { S.contract.state = 'active'; S.banner = { txt: `CONTRAT SIGNÉ AVEC ${S.contract.name.toUpperCase()}`, life: 3 }; }
-    else { S.contract = null; S.nextContract = S.t + rand(CONTRACT.every); }
+  if (b.dataset.k) {
+    const [act, id] = b.dataset.k.split(':'), K = contracts().find(x => x.id === id);
+    if (K && K.state === 'offer') {
+      if (act === 'yes') { K.state = 'active'; S.banner = { txt: `CONTRAT SIGNÉ AVEC ${K.name.toUpperCase()}`, life: 3 }; }
+      else contracts().splice(contracts().indexOf(K), 1);
+      save();
+    }
+  }
+  if (b.dataset.inv && S.investor && S.investor.state === 'offer') {
+    if (b.dataset.inv === 'yes') { S.investor.state = 'active'; S.money += S.investor.amount; S.banner = { txt: `+${fmtN(S.investor.amount)} $ DE ${S.investor.name.toUpperCase()}`, life: 3 }; }
+    else { S.investor = null; S.nextInvestor = S.t + 1200; }
     save();
   }
   if (b.dataset.upg) {
@@ -1968,7 +2034,7 @@ function serialize() {
   return {
     v: 1, savedAt: Date.now(), t: S.t, money: S.money, users: S.users, rep: S.rep, mode: S.mode, upg: S.upg,
     processed: S.processed, lost: S.lost, stats: S.stats, nextEvent: S.nextEvent, firewall: S.firewall,
-    viral: S.viral, heatwave: S.heatwave, expanded: S.expanded, goalsDone: S.goalsDone, contract: S.contract, nextContract: S.nextContract, hist: S.hist, tuto: S.tuto,
+    viral: S.viral, heatwave: S.heatwave, expanded: S.expanded, goalsDone: S.goalsDone, contracts: contracts(), investor: S.investor || null, nextInvestor: S.nextInvestor || 0, rival: S.rival || null, nextContract: S.nextContract, hist: S.hist, tuto: S.tuto,
     servers: S.servers.map(sv => sv && { off: sv.off, processed: sv.processed, crashed: sv.crashed, level: sv.level || 1, kind: sv.kind || 'std', earned: Math.round(sv.earned || 0), refurb: !!sv.refurb, liquid: !!sv.liquid, wear: Math.round((sv.wear || 0) * 100) / 100, broken: !!sv.broken, brokenFor: sv.brokenFor || 0 }), wearSeen: !!S.wearSeen, dbHint: !!S.dbHint, aiHint: !!S.aiHint, daily: S.daily || null, rd: S.rd || 0, rdAcc: S.rdAcc || 0, research: S.research || [], loan: S.loan || null, insured: !!S.insured, tarif: S.tarif || 1, focus: S.focus || null, endless: S.endless || null, endlessN: S.endlessN || 0, weekly: S.weekly || null, lb2Type: S.lb2Type || null, tipsSeen: S.tipsSeen || [], dc: S.dc ? { racks: S.dc.racks, served: S.dc.served || 0, regions: S.dc.regions || 0 } : null, lastCrash: S.lastCrash || 0, lastTrip: S.lastTrip || 0, typesSeen: S.typesSeen || [],
     fans: S.fans.map(f => ({ c: f.c, r: f.r, speed: f.speed, manual: !!f.manual, filter: !!f.filter, blocked: !!f.blocked, paid: f.paid })),
     upses: S.upses.map(u => ({ c: u.c, r: u.r, charge: u.charge, paid: u.paid })),
@@ -1985,7 +2051,7 @@ function load() {
   newGame();
   Object.assign(S, { t: d.t, money: d.money, users: d.users, rep: d.rep, mode: d.mode, upg: d.upg || {}, processed: d.processed, lost: d.lost,
     stats: { ...S.stats, ...d.stats }, nextEvent: d.nextEvent, firewall: d.firewall, viral: d.viral || 0, heatwave: d.heatwave || 0,
-    expanded: !!d.expanded, goalsDone: d.goalsDone || [], contract: d.contract || null, nextContract: d.nextContract || CONTRACT.first, hist: d.hist || [], tuto: d.tuto == null ? 99 : d.tuto, typesSeen: d.typesSeen || [], wearSeen: !!d.wearSeen, dbHint: !!d.dbHint, aiHint: !!d.aiHint, daily: d.daily || null, rd: d.rd || 0, rdAcc: d.rdAcc || 0, research: d.research || [], loan: d.loan || null, insured: !!d.insured, tarif: d.tarif || 1, focus: d.focus || null, endless: d.endless || null, endlessN: d.endlessN || 0, weekly: d.weekly || null, lb2Type: d.lb2Type || null, tipsSeen: d.tipsSeen || [], dc: d.dc ? { racks: d.dc.racks, served: d.dc.served || 0, regions: d.dc.regions || 0, tokens: 0 } : null, lastCrash: d.lastCrash || 0, lastTrip: d.lastTrip || 0 });
+    expanded: !!d.expanded, goalsDone: d.goalsDone || [], contracts: d.contracts || (d.contract ? [{ id: 'old', trait: 'patient', penalty: 0, ...d.contract }] : []), investor: d.investor || null, nextInvestor: d.nextInvestor || 0, rival: d.rival || null, nextContract: d.nextContract || CONTRACT.first, hist: d.hist || [], tuto: d.tuto == null ? 99 : d.tuto, typesSeen: d.typesSeen || [], wearSeen: !!d.wearSeen, dbHint: !!d.dbHint, aiHint: !!d.aiHint, daily: d.daily || null, rd: d.rd || 0, rdAcc: d.rdAcc || 0, research: d.research || [], loan: d.loan || null, insured: !!d.insured, tarif: d.tarif || 1, focus: d.focus || null, endless: d.endless || null, endlessN: d.endlessN || 0, weekly: d.weekly || null, lb2Type: d.lb2Type || null, tipsSeen: d.tipsSeen || [], dc: d.dc ? { racks: d.dc.racks, served: d.dc.served || 0, regions: d.dc.regions || 0, tokens: 0 } : null, lastCrash: d.lastCrash || 0, lastTrip: d.lastTrip || 0 });
   S.servers = d.servers.map(x => x && Object.assign(newServer(), x));
   while (S.servers.length < SLOTS.length) S.servers.push(null);
   S.fans = d.fans.map(f => ({ kind: 'fan', angle: 0, ...f }));
