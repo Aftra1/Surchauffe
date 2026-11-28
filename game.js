@@ -78,6 +78,13 @@ const UPGRADES = [
 const META = (() => { try { return { shares: 0, ipos: 0, ...JSON.parse(localStorage.getItem('surchauffe-meta') || '{}') }; } catch { return { shares: 0, ipos: 0 }; } })();
 const saveMeta = () => { try { localStorage.setItem('surchauffe-meta', JSON.stringify(META)); } catch {} };
 const IPO_MIN = 2000;
+// Sur PC (souris), « touche » devient « clique » partout
+const MOUSE = matchMedia('(hover: hover) and (pointer: fine)').matches;
+const T = txt => !MOUSE || !txt ? txt : txt.replace(/touche = /g, 'clic = ')
+  .replace(/\b(T|t)ouche-(le|les|la)\b/g, (m, a) => (a === 'T' ? 'C' : 'c') + 'lique dessus').replace(/\bTOUCHE-(LE|LES|LA)\b/g, 'CLIQUE DESSUS')
+  .replace(/\b(T|t)ouchez\b/g, (m, a) => (a === 'T' ? 'C' : 'c') + 'liquez sur').replace(/TOUCHEZ/g, 'CLIQUEZ SUR')
+  .replace(/\b(T|t)ouche\b/g, (m, a) => (a === 'T' ? 'C' : 'c') + 'lique sur').replace(/\bTOUCHE\b/g, 'CLIQUE SUR')
+  .replace(/sur (encore|ici|une fois)/gi, '$1').replace(/\bd'un tap\b/g, "d'un clic").replace(/\bun tap\b/g, 'un clic');
 if (!Array.isArray(META.ach)) META.ach = [];
 // ---------- Succès (permanents : ils restent après une entrée en bourse) ----------
 const ACH = [
@@ -1053,7 +1060,7 @@ function draw(dt) {
     ctx.fillStyle = msg.bad ? 'rgba(60,8,16,0.92)' : 'rgba(6,40,30,0.92)';
     ctx.strokeStyle = msg.bad ? C.red : C.green; ctx.lineWidth = 1.5;
     ctx.beginPath(); ctx.roundRect(bx, by, bw, k(26), k(6)); ctx.fill(); ctx.stroke();
-    label(msg.txt, r.width / 2, by + k(13.5), msg.bad ? '#FFD0D5' : '#C8FFEA', k(9));
+    label(T(msg.txt), r.width / 2, by + k(13.5), msg.bad ? '#FFD0D5' : '#C8FFEA', k(9));
   }
 
   // Popups
@@ -1078,7 +1085,7 @@ const fmtN = n => (n >= 1e6 ? (n / 1e6).toFixed(2) + 'M' : n >= 1e4 ? (n / 1e3).
 // Panneau d'info : texte + boutons d'action selon ce qui est sélectionné
 let actionMap = {}, actionsKey = '';
 function setInfo(text, actions = []) {
-  $('info-text').textContent = text;
+  $('info-text').textContent = T(text);
   const key = JSON.stringify(actions.map(a => [a.label, a.sub, !!a.disabled, a.tone]));
   actionMap = Object.fromEntries(actions.map((a, i) => [i, a.run]));
   if (key === actionsKey) return;
@@ -1327,12 +1334,33 @@ function renderMenu() {
     html = `<div class="row2 toggles"><button data-opt="sound" class="${OPTS.sound ? '' : 'ghost'}">SONS : ${OPTS.sound ? 'OUI' : 'NON'}</button>` +
       `<button data-opt="vibe" class="${OPTS.vibe ? '' : 'ghost'}">VIBRATIONS : ${OPTS.vibe ? 'OUI' : 'NON'}</button></div>` +
       `<div class="rename"><input id="opt-name" maxlength="24" value="${companyName().replace(/"/g, '&quot;')}" aria-label="Nom de l'entreprise"><button data-rename="1">RENOMMER</button></div>` +
-      `<p class="opt">Sauvegarde automatique toutes les 5 s sur ce téléphone.<br>Ton usine continue de tourner quand le jeu est fermé.</p>` +
+      `<p class="pc-keys">Raccourcis clavier : <kbd>M</kbd> menu · <kbd>T</kbd> vue thermique · <kbd>1</kbd>–<kbd>8</kbd> serveurs · <kbd>A</kbd> <kbd>O</kbd> <kbd>C</kbd> <kbd>S</kbd> onglets · <kbd>Échap</kbd> fermer</p>` +
+      `<p class="opt">Sauvegarde automatique toutes les 5 s sur cet appareil.<br>Ton usine continue de tourner quand le jeu est fermé.</p>` +
       `<button id="btn-reset" class="danger">${resetArmed > Date.now() ? 'TOUCHE ENCORE POUR CONFIRMER' : 'RECOMMENCER À ZÉRO'}</button>`;
   }
   const body = $('menu-body');
+  html = T(html);
   if (body.dataset.html !== html) { body.innerHTML = html; body.dataset.html = html; }
 }
+// ---------- PC : raccourcis clavier + curseur ----------
+document.addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT') { if (e.key === 'Enter' && e.target.id === 'ov-name') $('ov-btn').click(); return; }
+  const k = e.key.toLowerCase();
+  if (k === 'escape') {
+    if (!$('build').classList.contains('hidden')) closeBuild();
+    else if (menuOpen) $('menu-close').click();
+    else { S.selected = null; S.slotSel = null; S.build = null; }
+  } else if (k === 'm') { menuOpen ? $('menu-close').click() : $('btn-menu').click(); }
+  else if (k === 't') $('btn-thermal').click();
+  else if ((k === 'enter' || k === ' ') && !$('overlay').classList.contains('hidden') && !$('ov-btn').hidden) { e.preventDefault(); $('ov-btn').click(); }
+  else if (/^[1-8]$/.test(k) && S.running) { const i = +k - 1; if (i < (S.expanded ? 8 : 4)) { S.build = null; S.selected = S.servers[i] ? i : null; S.slotSel = S.servers[i] ? null : i; } }
+  else if (menuOpen && ['a', 'o', 'c', 's'].includes(k)) { const tab = { a: 'upg', o: 'goals', c: 'contracts', s: 'stats' }[k]; document.querySelector(`[data-tab=${tab}]`)?.click(); }
+});
+if (MOUSE) canvas.addEventListener('pointermove', e => {
+  const rc = canvas.getBoundingClientRect();
+  const c = Math.floor((e.clientX - rc.left - offX) / cell), r = Math.floor((e.clientY - rc.top - offY) / cell);
+  canvas.style.cursor = c >= 0 && c < CFG.cols && r >= 0 && r < ROWS() ? 'pointer' : 'default';
+});
 $('btn-menu').addEventListener('click', () => { $('menu-title').textContent = companyName().toUpperCase(); menuOpen = true; $('menu').classList.remove('hidden'); renderMenu(); });
 $('menu-close').addEventListener('click', () => { menuOpen = false; $('menu').classList.add('hidden'); });
 $('menu-tabs').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { menuTab = b.dataset.tab; renderMenu(); } });
@@ -1398,7 +1426,7 @@ function stepTuto(dt) {
   if (S.tuto === TUTO.length - 1) S.tutoTimer = (S.tutoTimer || 0) + dt;
   if (st.done()) { S.tuto++; S.tutoTimer = 0; sfx('tap'); save(); return; }
   $('tuto').hidden = false;
-  if ($('tuto-txt').textContent !== st.txt) $('tuto-txt').textContent = st.txt;
+  if ($('tuto-txt').textContent !== T(st.txt)) $('tuto-txt').textContent = T(st.txt);
 }
 function drawTutoTarget() {
   if (S.tuto == null || S.tuto >= TUTO.length) return;
@@ -1456,7 +1484,7 @@ function startCatchup(seconds) {
   catchupChunk();
 }
 function catchupChunk() {
-  const C2 = catchup, dt = 0.2, t0 = performance.now();
+  const C2 = catchup, dt = C2.total > 7200 ? 0.5 : 0.2, t0 = performance.now();   // longue absence : pas de 0,5 s (même résultat, 2,5× plus rapide)
   while (C2.done < C2.total && performance.now() - t0 < 40) {   // 40 ms de calcul par image : l'écran reste fluide
     const h = Math.min(dt, C2.total - C2.done); step(h); C2.done += h;
     if (S.banner && S.banner !== C2.lastBanner) {          // tout ce qui s'affiche en bandeau devient une ligne du journal
@@ -1472,14 +1500,14 @@ function catchupChunk() {
   if (C2.done < C2.total) { setTimeout(catchupChunk, 0); return; }
   const b = C2.before, st = S.stats, du = S.users - b.users, d = k => (st[k] || 0) - (b.stats[k] || 0);
   const broken = S.servers.filter(sv => sv && sv.broken).length;
-  $('ov-text').textContent =
+  $('ov-text').textContent = T(
     `Absent ${fmtDur(C2.total)} (${fmtN(C2.total / CFG.dayLength)} jour(s) de jeu)\n\n` +
     `Argent : ${S.money - b.money >= 0 ? '+' : ''}${fmtN(S.money - b.money)} $` + (d('bills') > 0 ? ` (dont ${fmtN(d('bills'))} $ de factures)` : '') + `\n` +
     `Clients : ${du >= 0 ? '+' : '−'}${fmtN(Math.abs(du))} (${fmtN(S.users)})\n` +
     `Requêtes : ${fmtN(S.processed - b.processed)} traitées, ${fmtN(S.lost - b.lost)} perdues\n` +
     `Satisfaction : ${Math.round(b.rep)} % → ${Math.round(S.rep)} %` +
     (S.power.tripped && !S.power.autoClear ? '\n\nLE SITE EST HORS LIGNE : réarme le tableau électrique !' : '') +
-    (broken ? `\n\n${broken} SERVEUR(S) EN PANNE : touche-les pour les réparer !` : '');
+    (broken ? `\n\n${broken} SERVEUR(S) EN PANNE : touche-les pour les réparer !` : ''));
   // bilan chiffré + journal des événements
   const tally = [
     d('trips') && `⚡ Disjoncteur sauté ${d('trips')} fois`, d('crashes') && `🔥 ${d('crashes')} surchauffe(s)`,

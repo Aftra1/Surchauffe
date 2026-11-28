@@ -157,3 +157,27 @@ body { display: flex; flex-direction: column; gap: 8px; padding: calc(env(safe-a
 #ov-goals li.bad { color: #FF8A8A; }
 #ov-goals li span { color: var(--text-dim); font-size: 10px; margin-right: 4px; }
 #ov-goals:not([hidden]) { margin-top: -10px; }
+
+/* ---------- PC / grands écrans ---------- */
+@media (min-width: 820px) {
+  :root { --col: min(100vw, max(560px, calc((100vh - 20px) * 0.56))); }
+  html { background: radial-gradient(ellipse at 50% 40%, #121A36 0%, var(--room-bg) 70%); }
+  body { width: var(--col); margin: 0 auto; background: transparent; }
+  #menu, #build { align-items: center; justify-content: center; }
+  .menu-panel { width: min(620px, 94vw); max-height: 86vh; border: 1px solid #24335C; border-radius: 18px; padding-bottom: 14px; }
+  #info { font-size: 13px; }
+  .pc-keys { display: block !important; }
+}
+/* Très grand écran : le menu s'ouvre à côté du jeu, la salle reste visible et cliquable */
+@media (min-width: 1400px) {
+  #menu { inset: 10px auto 10px calc(50% + var(--col) / 2 + 16px); width: min(560px, calc(50vw - var(--col) / 2 - 32px)); background: none; backdrop-filter: none; align-items: stretch; }
+  #menu .menu-panel { width: 100%; max-height: none; height: 100%; }
+}
+@media (hover: hover) and (pointer: fine) {
+  button { cursor: pointer; }
+  button:not(:disabled):hover { filter: brightness(1.15); }
+  .upg:hover, .goal:hover { border-color: #3B5088; }
+  #menu-body, #build-body, #ov-text, #ov-goals { scrollbar-width: thin; scrollbar-color: #3B5088 transparent; }
+}
+.pc-keys { display: none; font-size: 10.5px; color: var(--text-dim); margin-top: 10px; line-height: 1.7; }
+.pc-keys kbd { font: inherit; font-weight: 800; color: var(--accent-cyan); border: 1px solid #3B5088; border-radius: 4px; padding: 0 4px; }
