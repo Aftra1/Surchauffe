@@ -321,9 +321,9 @@ const blink = () => (performance.now() / 150 | 0) % 2;
 const queueColor = q => !q ? null : (q.age > CFG.request.timeout * 0.7 ? (blink() ? C.red : '#7A1E2A') : C.blue);
 function sprite(name, c, r, w = 1, h = 1) { if (SPR[name]) ctx.drawImage(SPR[name], X(c), Y(r), w * cell, h * cell); }
 function selectRing(c, r, w, h) {
-  ctx.strokeStyle = '#FFFFFF'; ctx.lineWidth = 2; ctx.setLineDash([k(6), k(4)]);
+  ctx.strokeStyle = C.amber; ctx.lineWidth = 2.5; ctx.shadowColor = C.amber; ctx.shadowBlur = k(8); ctx.setLineDash([k(6), k(4)]);
   ctx.lineDashOffset = -performance.now() / 40;
-  ctx.beginPath(); ctx.roundRect(X(c) - 3, Y(r) - 1, w * cell + 6, h * cell + 6, k(10)); ctx.stroke(); ctx.setLineDash([]);
+  ctx.beginPath(); ctx.roundRect(X(c) + 1.5, Y(r) + 1.5, w * cell - 3, h * cell - 3, k(9)); ctx.stroke(); ctx.setLineDash([]); ctx.shadowBlur = 0;
 }
 
 // Couleur d'une température : bleu (froid) -> orange -> rouge
@@ -433,10 +433,16 @@ function draw(dt) {
         ctx.beginPath(); ctx.arc(X(c) + k(32 + Math.sin(now * 2 + p) * 8), Y(SLOT_ROW) - k(ph * 40), k(5 + ph * 9), 0, Math.PI * 2); ctx.fill();
       }
     }
-    const load = sv.cores.length / CFG.server.cores;
-    rr(X(c) + k(8), Y(SLOT_ROW) + k(66), k(48), k(3), k(1.5), '#111A33');
-    if (load > 0) rr(X(c) + k(8), Y(SLOT_ROW) + k(66), k(48) * load, k(3), k(1.5), load >= 1 ? C.amber : C.green, true);
-    label(`SRV-${i + 1} · ${Math.round(t)}°`, X(c) + k(32), Y(SLOT_ROW) + k(78), tempColor(t), k(9), 1, t >= CFG.heat.slow1);
+  });
+
+  // Étiquettes des serveurs (au-dessus de tout, lisibles même sur un ventilateur)
+  S.servers.forEach((sv, i) => {
+    if (!sv) return;
+    const c = SLOT_COLS[i], t = tempAt(c, SLOT_ROW), load = sv.cores.length / CFG.server.cores;
+    rr(X(c) + k(4), Y(SLOT_ROW) + k(62), k(56), k(22), k(5), 'rgba(8,13,28,0.92)');
+    rr(X(c) + k(9), Y(SLOT_ROW) + k(65), k(46), k(3), k(1.5), '#1B2648');
+    if (load > 0) rr(X(c) + k(9), Y(SLOT_ROW) + k(65), k(46) * load, k(3), k(1.5), load >= 1 ? C.amber : C.green, true);
+    label(`SRV-${i + 1} · ${Math.round(t)}°`, X(c) + k(32), Y(SLOT_ROW) + k(76), tempColor(t), k(8.5), 1, t >= CFG.heat.slow1);
   });
 
   // Requêtes en mouvement
@@ -501,6 +507,7 @@ canvas.addEventListener('pointerdown', e => {
   }
   const i = SLOT_COLS.indexOf(c);
   if (r === SLOT_ROW && i >= 0) {
+    S.build = null;
     if (!S.servers[i]) {
       if (S.money >= CFG.server.price) {
         S.money -= CFG.server.price; S.servers[i] = newServer();
@@ -555,7 +562,7 @@ function loop(now) {
   requestAnimationFrame(loop);
 }
 
-window.addEventListener('resize', resize);
+new ResizeObserver(resize).observe(document.getElementById('stage'));
 newGame(); S.running = false; S.thermal = false;
 $('info').textContent = DEFAULT_INFO;
 $('overlay').classList.remove('hidden');
