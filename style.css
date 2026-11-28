@@ -181,3 +181,8 @@ body { display: flex; flex-direction: column; gap: 8px; padding: calc(env(safe-a
 }
 .pc-keys { display: none; font-size: 10.5px; color: var(--text-dim); margin-top: 10px; line-height: 1.7; }
 .pc-keys kbd { font: inherit; font-weight: 800; color: var(--accent-cyan); border: 1px solid #3B5088; border-radius: 4px; padding: 0 4px; }
+
+#ov-prog { height: 8px; border-radius: 4px; background: var(--room-bg); border: 1px solid #24335C; overflow: hidden; margin: -10px 0 18px; }
+#ov-prog[hidden] { display: none; }
+#ov-prog-bar { height: 100%; width: 0; background: linear-gradient(90deg, var(--accent-cyan), var(--accent-green)); box-shadow: 0 0 10px rgba(0,220,255,.5); transition: width .1s linear; }
+#ov-goals .cnt { color: var(--accent-amber); font-weight: 800; }

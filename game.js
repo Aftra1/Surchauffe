@@ -72,6 +72,7 @@ const UPGRADES = [
   { id: 'cooling',   name: 'Ventilos turbo',     desc: 'Les ventilateurs refroidissent 25 % de plus',       max: 3,  cost: 300,  growth: 3 },
   { id: 'eco',       name: 'Basse consommation', desc: 'Les serveurs consomment 10 % de moins',             max: 3,  cost: 400,  growth: 3 },
   { id: 'breaker',   name: 'Disjoncteur intelligent', desc: 'Se réarme tout seul 8 s après avoir sauté',    max: 1,  cost: 600,  growth: 1 },
+  { id: 'throttle',  name: 'Bridage thermique',  desc: 'À 80 °C, un serveur ne prend plus de nouvelles requêtes au lieu de planter (reprend sous 70 °C)', max: 1, cost: 700, growth: 1 },
   { id: 'tech',      name: 'Technicien',         desc: 'Nettoie les ventilateurs bouchés et répare les serveurs en panne tout seul (niv. 2 : entretien préventif)', max: 2,  cost: 900,  growth: 3 },
 ];
 // Prestige : actions gagnées en entrant en bourse, permanentes (gardées d'une partie à l'autre)
@@ -434,7 +435,7 @@ function repair(sv, i, auto) {
   S.money -= p; S.stats.bills += p; sv.wear = 0; sv.broken = false; sv.brokenFor = 0; S.stats.repairs = (S.stats.repairs || 0) + 1;
   popups.push({ x: SLOTS[i].c + 0.5, y: SLOTS[i].r - 0.1, txt: auto ? `${auto} -${fmtN(p)} $` : `RÉPARÉ -${fmtN(p)} $`, life: 1.2 }); return true;
 }
-function freeRoom(sv) { return !serverRuns(sv) ? 0 : queueN() - sv.queue.length - sv.incoming; }
+function freeRoom(sv) { return !serverRuns(sv) || sv.throttled ? 0 : queueN() - sv.queue.length - sv.incoming; }
 
 // ---------- Chaleur ----------
 const idx = (c, r) => r * CFG.cols + c;
@@ -556,6 +557,7 @@ function stepHeat(dt) {
   // sources
   S.servers.forEach((sv, i) => {
     if (!serverRuns(sv)) return;
+    if (sv.throttled && !sv.cores.length) return;            // bridé et vide : en veille, il ne chauffe plus
     const load = sv.cores.length / coresN(), size = coresN() / CFG.server.cores;
     T[idx(SLOTS[i].c, SLOTS[i].r)] += (H.idle + (H.full - H.idle) * load) * size * levelHeat(sv) * dt;
   });
@@ -682,6 +684,9 @@ function step(dt) {
       sv.queue = sv.queue.filter(q => (q.age < tmo(q)) || (loseRequest(x, y), false));
       return;
     }
+    // bridage thermique : il finit son travail mais n'accepte plus rien tant qu'il est trop chaud
+    if (lvl('throttle')) { if (t >= CFG.heat.crash - 5) { if (!sv.throttled) S.stats.throttles = (S.stats.throttles || 0) + 1; sv.throttled = true; } else if (t < CFG.heat.crash - 15) sv.throttled = false; }
+    else sv.throttled = false;
     if (t >= CFG.heat.crash) {               // arrêt d'urgence
       sv.crashed = CFG.heat.crashTime; S.stats.crashes++; sfx('crash');
       sv.cores.forEach(() => loseRequest(x, y));
@@ -995,6 +1000,7 @@ function draw(dt) {
       const col = queueColor(sv.queue[j]);
       rr(X(c) + k(10.5 + (j % qc) * qw), Y(SR) + k(30.5 + (j / qc | 0) * 11), k(qw - 2.5), k(8), k(2), col || '#111A33', !!col);
     }
+    if (sv.throttled && !sv.broken && sv.crashed <= 0) label('BRIDÉ', X(c) + k(32), Y(SR) + k(10), C.amber, k(8));
     if (sv.broken) {
       ctx.fillStyle = 'rgba(5,7,15,0.78)'; ctx.beginPath(); ctx.roundRect(X(c) + k(5), Y(SR) + k(4), k(54), k(54), k(6)); ctx.fill();
       label('EN', X(c) + k(32), Y(SR) + k(25), C.red, k(10)); label('PANNE', X(c) + k(32), Y(SR) + k(38), C.red, k(10));
@@ -1025,7 +1031,13 @@ function draw(dt) {
     if (load > 0) rr(X(c) + k(9), Y(SR) + k(65), k(46) * load, k(3), k(1.5), load >= 1 ? C.amber : C.green, true);
     const w = (sv.wear || 0) / 100;
     if (w > 0.02) rr(X(c) + k(9), Y(SR) + k(80), k(46) * w, k(2), k(1), w >= 0.85 ? C.red : w >= CFG.wear.warn / 100 ? C.amber : '#3A5A8C', w >= CFG.wear.warn / 100);
-    label(`S${i + 1}${sv.kind && sv.kind !== 'std' ? ' ' + kindOf(sv).name : ''}${(sv.level || 1) > 1 ? ' N' + sv.level : ''} · ${Math.round(t)}°`, X(c) + k(32), Y(SR) + k(76), tempColor(t), k(8.5), 1, t >= CFG.heat.slow1);
+    // étiquette courte : S2 B4 63°  (B = BDD, G = GPU, N = niveau d'un standard)
+    const kl = sv.kind === 'db' ? 'B' : sv.kind === 'gpu' ? 'G' : (sv.level || 1) > 1 ? 'N' : '';
+    const tag = kl ? ` ${kl}${(sv.level || 1) > 1 ? sv.level : ''}` : '';
+    const txt = `S${i + 1}${tag} ${Math.round(t)}°`;
+    ctx.font = `700 ${Math.round(k(8.5))}px ${FONT}`;
+    const fs = Math.min(k(8.5), k(8.5) * k(58) / Math.max(1, ctx.measureText(txt).width));
+    label(txt, X(c) + k(32), Y(SR) + k(76), tempColor(t), fs, 1, t >= CFG.heat.slow1);
   });
 
   // Requêtes en mouvement
@@ -1143,7 +1155,7 @@ function infoFor(sel) {
     [{ label: 'MODE', sub: MODES[(S.mode + 1) % MODES.length].id === 'rr' ? 'tour/tour' : 'moins chargé', run: () => { S.mode = (S.mode + 1) % MODES.length; } }]];
   if (typeof sel === 'number' && S.servers[sel]) {
     const sv = S.servers[sel], t = tempAt(SLOTS[sel].c, SLOTS[sel].r), f = speedFactor(t);
-    const state = sv.broken ? 'EN PANNE' : sv.off ? 'ÉTEINT' : P.tripped ? 'HORS TENSION' : sv.crashed > 0 ? `ARRÊT D'URGENCE (${Math.ceil(sv.crashed)} s)` : f < 1 ? `RALENTI ×${f}` : 'OK';
+    const state = sv.broken ? 'EN PANNE' : sv.off ? 'ÉTEINT' : P.tripped ? 'HORS TENSION' : sv.crashed > 0 ? `ARRÊT D'URGENCE (${Math.ceil(sv.crashed)} s)` : sv.throttled ? 'BRIDÉ : trop chaud, il refroidit' : f < 1 ? `RALENTI ×${f}` : 'OK';
     const wr = Math.round(sv.wear || 0), rc = repairCost(sv, sel);
     const fix = sv.broken || wr >= 20 ? { label: sv.broken ? 'RÉPARER' : 'ENTRETIEN', sub: `${fmtN(rc)} $`, tone: sv.broken || wr >= CFG.wear.warn ? 'danger' : '', disabled: S.money < rc, run: () => { repair(sv, sel); save(); } } : null;
     return [`SRV ${sel + 1} ${kindOf(sv).name} · niv. ${sv.level || 1} — ${Math.round(t)} °C\n${state} · usure ${wr} %${sv.broken ? ` · ${lvl('tech') ? 'technicien' : 'support'} dans ${Math.max(0, Math.ceil((lvl('tech') ? CFG.wear.techDelay : CFG.wear.support) - (sv.brokenFor || 0)))} s` : ''}\nFile ${sv.queue.length}/${queueN()} · ${fmtW(serverWatts(sv))}`,
@@ -1326,7 +1338,7 @@ function renderMenu() {
       ['Jour', dayNumber()], ['Objectifs', `${S.goalsDone.length}/${GOALS.length}`], ['Actions (bourse)', `${META.shares} · ${META.ipos} entrée(s)`], ['Clients', fmtN(S.users)], ['Record de clients', fmtN(st.maxUsers)],
       ['Satisfaction', Math.round(S.rep) + ' %'], ['Requêtes traitées', fmtN(S.processed)], ['Requêtes perdues', fmtN(S.lost)],
       ['Argent gagné', fmtN(st.earned) + ' $'], ['Factures d\'électricité', fmtN(st.bills) + ' $'],
-      ['Surchauffes', st.crashes], ['Pannes (usure)', st.breakdowns || 0], ['Réparations', st.repairs || 0], ['Disjoncteur sauté', st.trips], ['Température max', Math.round(st.maxTemp) + ' °C'],
+      ['Surchauffes', st.crashes], ['Pannes (usure)', st.breakdowns || 0], ['Bridages (chaleur)', st.throttles || 0], ['Réparations', st.repairs || 0], ['Disjoncteur sauté', st.trips], ['Température max', Math.round(st.maxTemp) + ' °C'],
       ['Attaques bloquées', `${st.ddosBlocked}/${st.ddosTotal}`],
     ];
     html = chartSVG() + `<table>${rows.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</table>`;
@@ -1489,7 +1501,7 @@ function catchupChunk() {
     const h = Math.min(dt, C2.total - C2.done); step(h); C2.done += h;
     if (S.banner && S.banner !== C2.lastBanner) {          // tout ce qui s'affiche en bandeau devient une ligne du journal
       const txt = S.banner.txt;
-      if (!/^DANS \d|^NOUVEAU CONTRAT|^NOUVEAU TYPE|^FIN DE LA/.test(txt) && (!C2.log.length || C2.log[C2.log.length - 1][1] !== txt))
+      if (!/^DANS \d|^NOUVEAU CONTRAT|^NOUVEAU TYPE|^FIN DE LA|^UN SERVEUR S'USE|^COUPURE : SITE/.test(txt) && (!C2.log.length || C2.log[C2.log.length - 1][1] !== txt))
         C2.log.push([`J${dayNumber()} ${String(Math.floor(hourOfDay())).padStart(2, '0')} h`, txt, !!S.banner.bad]);
     }
     C2.lastBanner = S.banner;
@@ -1497,6 +1509,7 @@ function catchupChunk() {
   popups.length = 0; S.particles = []; flash = 0;
   $('ov-title').textContent = companyName().toUpperCase();
   $('ov-text').textContent = `Ton usine tourne en accéléré : ${fmtDur(C2.done)} / ${fmtDur(C2.total)}`;
+  $('ov-prog').hidden = false; $('ov-prog-bar').style.width = (C2.done / C2.total * 100).toFixed(1) + '%';
   if (C2.done < C2.total) { setTimeout(catchupChunk, 0); return; }
   const b = C2.before, st = S.stats, du = S.users - b.users, d = k => (st[k] || 0) - (b.stats[k] || 0);
   const broken = S.servers.filter(sv => sv && sv.broken).length;
@@ -1510,17 +1523,23 @@ function catchupChunk() {
     (broken ? `\n\n${broken} SERVEUR(S) EN PANNE : touche-les pour les réparer !` : ''));
   // bilan chiffré + journal des événements
   const tally = [
-    d('trips') && `⚡ Disjoncteur sauté ${d('trips')} fois`, d('crashes') && `🔥 ${d('crashes')} surchauffe(s)`,
+    d('trips') && `⚡ Disjoncteur sauté ${d('trips')} fois`, d('crashes') && `🔥 ${d('crashes')} surchauffe(s)`, d('throttles') && `🌡 ${d('throttles')} bridage(s) pour éviter la surchauffe`, d('crashes') > 20 && !lvl('throttle') && `💡 Astuce : l'amélioration « Bridage thermique » évite ces plantages`,
     d('breakdowns') && `🔧 ${d('breakdowns')} panne(s) d'usure`, d('repairs') && `🛠 ${d('repairs')} réparation(s)`,
     d('ddosTotal') && `🛡 Attaques : ${d('ddosBlocked')} bloquées sur ${d('ddosTotal')}`,
     (d('contractsDone') || d('contractsFailed')) && `📄 Contrats : ${d('contractsDone')} réussi(s), ${d('contractsFailed')} rompu(s)`,
     d('cacheHits') && `💾 ${fmtN(d('cacheHits'))} réponses servies par le cache`,
   ].filter(Boolean);
-  const MAXL = 12, log = C2.log, shown = log.slice(-MAXL);
+  // journal regroupé : un événement répété n'apparaît qu'une fois, avec son nombre et sa dernière date
+  const log = C2.log, groups = new Map();
+  log.forEach(([w, t, bad], n) => { const g = groups.get(t) || { t, bad, count: 0 }; g.count++; g.last = w; g.n = n; groups.set(t, g); });
+  const MAXL = 14, list = [...groups.values()].sort((a, b) => b.n - a.n).slice(0, MAXL);
   const esc = x => String(x).replace(/&/g, '&amp;').replace(/</g, '&lt;');
-  $('ov-goals').innerHTML = tally.map(x => `<li>${esc(x)}</li>`).join('') +
-    (log.length ? `<li class="sep">Journal${log.length > MAXL ? ` (${MAXL} derniers sur ${log.length})` : ''}</li>` + shown.map(([w, t, bad]) => `<li class="${bad ? 'bad' : 'ok'}"><span>${w}</span> ${esc((t.charAt(0) + t.slice(1).toLowerCase()).replace(/°c/g, '°C').replace(/ddos/g, 'DDoS'))}</li>`).join('') : '');
+  const nice = t => esc((t.charAt(0) + t.slice(1).toLowerCase()).replace(/°c/g, '°C').replace(/ddos/g, 'DDoS'));
+  $('ov-goals').innerHTML = tally.map(x => `<li>${esc(T(x))}</li>`).join('') +
+    (log.length ? `<li class="sep">Journal · ${groups.size} type(s) d'événement${groups.size > MAXL ? ` (${MAXL} plus récents)` : ''}</li>` +
+      list.map(g => `<li class="${g.bad ? 'bad' : 'ok'}">${g.count > 1 ? `<b class="cnt">×${g.count}</b> ` : ''}${nice(g.t)} <span>${g.count > 1 ? 'dernier ' : ''}${g.last}</span></li>`).join('') : '');
   $('ov-goals').hidden = !(tally.length || log.length);
+  $('ov-prog').hidden = true;
   $('ov-btn').textContent = 'CONTINUER'; $('ov-btn').hidden = false;
   catchup = null; save();
 }
