@@ -116,3 +116,8 @@ body { display: flex; flex-direction: column; gap: 8px; padding: calc(env(safe-a
 .chart .legend { display: flex; justify-content: space-between; gap: 6px; font-size: 10.5px; margin-top: 6px; flex-wrap: wrap; }
 .chart .c { color: var(--accent-cyan); } .chart .m { color: var(--accent-green); }
 .chart small { color: var(--text-dim); font-size: 10px; }
+
+#tuto { position: absolute; left: 10px; right: 10px; top: 10px; display: flex; gap: 10px; align-items: center; padding: 10px 10px 10px 12px; background: rgba(6,40,30,.94); border: 1px solid var(--accent-green); border-radius: 12px; box-shadow: 0 0 20px rgba(0,255,170,.25); font-size: 12px; line-height: 1.5; color: #C8FFEA; }
+#tuto[hidden] { display: none; }
+#tuto-txt { flex: 1; }
+#tuto-skip { flex: none; font: inherit; font-size: 10px; font-weight: 800; letter-spacing: 1px; color: var(--text-dim); background: transparent; border: 1px solid #2A5A48; border-radius: 8px; padding: 6px 8px; }

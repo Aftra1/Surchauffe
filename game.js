@@ -250,7 +250,7 @@ function newGame() {
     power: { cap: CFG.power.base, upgrades: 0, demand: 0, overload: 0, tripped: false, onUps: false, outage: 0, energy: 0, hourAcc: 0 },
     banner: null,
     upg: {},
-    hist: [], histAcc: 0,
+    hist: [], histAcc: 0, tuto: 0,
     stats: { crashes: 0, trips: 0, maxTemp: CFG.heat.ambient, earned: 0, bills: 0, ddosBlocked: 0, ddosTotal: 0, maxUsers: CFG.users.start },
     nextEvent: CFG.events.first, pending: null, contract: null, nextContract: CONTRACT.first,   // prochain événement (temps) · événement annoncé {type, at}
     viral: 0, heatwave: 0,
@@ -1164,13 +1164,38 @@ function chartSVG() {
     `<small>${H.length} dernières heures de jeu</small></div>`;
 }
 
+// ---------- Tutoriel (premier lancement) ----------
+const TUTO = [
+  { txt: 'Voici ton premier serveur. Touche-le pour voir son état.', target: () => ({ c: SLOTS[0].c, r: SLOTS[0].r }), done: () => S.selected === 0 },
+  { txt: 'Chaque requête traitée rapporte de l\'argent. Un serveur chauffe : touche la case sous lui pour installer un ventilateur.',
+    target: () => ({ c: 1, r: 8 }), done: () => S.fans.length > 0 },
+  { txt: 'Bien ! Le menu (en haut à droite) contient les améliorations, les objectifs et les contrats.', target: null, done: () => menuOpen },
+  { txt: 'Suis les objectifs pour progresser. Ton usine tourne même quand le jeu est fermé. Bonne chance !', target: null, done: () => S.tutoTimer > 7 },
+];
+function stepTuto(dt) {
+  if (S.tuto == null || S.tuto >= TUTO.length) { $('tuto').hidden = true; return; }
+  const st = TUTO[S.tuto];
+  if (S.tuto === TUTO.length - 1) S.tutoTimer = (S.tutoTimer || 0) + dt;
+  if (st.done()) { S.tuto++; S.tutoTimer = 0; sfx('tap'); save(); return; }
+  $('tuto').hidden = false;
+  if ($('tuto-txt').textContent !== st.txt) $('tuto-txt').textContent = st.txt;
+}
+function drawTutoTarget() {
+  if (S.tuto == null || S.tuto >= TUTO.length) return;
+  const st = TUTO[S.tuto]; if (!st.target) return;
+  const { c, r } = st.target(), p = 0.5 + 0.5 * Math.sin(performance.now() / 200);
+  ctx.strokeStyle = `rgba(0,255,170,${0.5 + 0.5 * p})`; ctx.lineWidth = 3; ctx.shadowColor = '#00FFAA'; ctx.shadowBlur = k(14);
+  ctx.beginPath(); ctx.roundRect(X(c) - k(4 + p * 4), Y(r) - k(4 + p * 4), cell + k(8 + p * 8), cell + k(8 + p * 8), k(12)); ctx.stroke(); ctx.shadowBlur = 0;
+}
+$('tuto-skip').addEventListener('click', () => { S.tuto = TUTO.length; save(); });
+
 // ---------- Sauvegarde + temps hors ligne ----------
 const SAVE_KEY = 'surchauffe-infini';
 function serialize() {
   return {
     v: 1, savedAt: Date.now(), t: S.t, money: S.money, users: S.users, rep: S.rep, mode: S.mode, upg: S.upg,
     processed: S.processed, lost: S.lost, stats: S.stats, nextEvent: S.nextEvent, firewall: S.firewall,
-    viral: S.viral, heatwave: S.heatwave, expanded: S.expanded, goalsDone: S.goalsDone, contract: S.contract, nextContract: S.nextContract, hist: S.hist,
+    viral: S.viral, heatwave: S.heatwave, expanded: S.expanded, goalsDone: S.goalsDone, contract: S.contract, nextContract: S.nextContract, hist: S.hist, tuto: S.tuto,
     servers: S.servers.map(sv => sv && { off: sv.off, processed: sv.processed, crashed: sv.crashed, level: sv.level || 1 }),
     fans: S.fans.map(f => ({ c: f.c, r: f.r, speed: f.speed, filter: !!f.filter, blocked: !!f.blocked, paid: f.paid })),
     upses: S.upses.map(u => ({ c: u.c, r: u.r, charge: u.charge, paid: u.paid })),
@@ -1185,7 +1210,7 @@ function load() {
   newGame();
   Object.assign(S, { t: d.t, money: d.money, users: d.users, rep: d.rep, mode: d.mode, upg: d.upg || {}, processed: d.processed, lost: d.lost,
     stats: { ...S.stats, ...d.stats }, nextEvent: d.nextEvent, firewall: d.firewall, viral: d.viral || 0, heatwave: d.heatwave || 0,
-    expanded: !!d.expanded, goalsDone: d.goalsDone || [], contract: d.contract || null, nextContract: d.nextContract || CONTRACT.first, hist: d.hist || [] });
+    expanded: !!d.expanded, goalsDone: d.goalsDone || [], contract: d.contract || null, nextContract: d.nextContract || CONTRACT.first, hist: d.hist || [], tuto: d.tuto == null ? 99 : d.tuto });
   S.servers = d.servers.map(x => x && Object.assign(newServer(), x));
   while (S.servers.length < SLOTS.length) S.servers.push(null);
   S.fans = d.fans.map(f => ({ kind: 'fan', angle: 0, ...f }));
@@ -1246,7 +1271,7 @@ let last = performance.now();
 function loop(now) {
   const dt = Math.min(0.1, (now - last) / 1000); last = now;
   if (!catchup) { let acc = dt; while (acc > 0) { const h = Math.min(0.02, acc); step(h); acc -= h; } }
-  draw(dt); updateHud();
+  draw(dt); if (S.started && !catchup) { drawTutoTarget(); stepTuto(dt); } updateHud();
   requestAnimationFrame(loop);
 }
 
