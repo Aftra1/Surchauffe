@@ -28,6 +28,7 @@ const CFG = {
     speed1: 0.7, speed2: 0.4,          // vitesse de traitement au-dessus de slow1 / slow2
     crashTime: 15,        // secondes d'arrêt d'urgence
   },
+  wear: { full: 0.09, idle: 0.3, hotFrom: 45, hotSpan: 15, warn: 70, repair: 60, repairPct: 0.08, techDelay: 30 }, // usure %/s à pleine charge (≈ 3 jours de jeu)
   fan: { price: 30, cool: [0, 1, 2, 3], filterPrice: 20 }, // °C/s retirés sur la zone 3×3 par vitesse · filtre à poussière
   power: {
     base: 1000,            // W fournis par l'arrivée secteur au départ
@@ -71,7 +72,7 @@ const UPGRADES = [
   { id: 'cooling',   name: 'Ventilos turbo',     desc: 'Les ventilateurs refroidissent 25 % de plus',       max: 3,  cost: 300,  growth: 3 },
   { id: 'eco',       name: 'Basse consommation', desc: 'Les serveurs consomment 10 % de moins',             max: 3,  cost: 400,  growth: 3 },
   { id: 'breaker',   name: 'Disjoncteur intelligent', desc: 'Se réarme tout seul 8 s après avoir sauté',    max: 1,  cost: 600,  growth: 1 },
-  { id: 'tech',      name: 'Technicien',         desc: 'Nettoie tout seul un ventilateur bouché (20 s, puis 10 s)', max: 2,  cost: 900,  growth: 3 },
+  { id: 'tech',      name: 'Technicien',         desc: 'Nettoie les ventilateurs bouchés et répare les serveurs en panne tout seul (niv. 2 : entretien préventif)', max: 2,  cost: 900,  growth: 3 },
 ];
 // Prestige : actions gagnées en entrant en bourse, permanentes (gardées d'une partie à l'autre)
 const META = (() => { try { return { shares: 0, ipos: 0, ...JSON.parse(localStorage.getItem('surchauffe-meta') || '{}') }; } catch { return { shares: 0, ipos: 0 }; } })();
@@ -382,7 +383,13 @@ const badPos = b => { const [x, y] = pointAt(PATH_IN, b.d); return [x + Math.sin
 function burst(x, y, color) { for (let i = 0; i < 10; i++) { const a = Math.random() * Math.PI * 2, v = 1 + Math.random() * 2; S.particles.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: 0.5, color }); } }
 
 
-const serverRuns = sv => sv && !sv.off && sv.crashed <= 0 && !S.power.tripped;
+const serverRuns = sv => sv && !sv.off && !sv.broken && sv.crashed <= 0 && !S.power.tripped;
+const repairCost = (sv, i) => Math.round((CFG.wear.repair + CFG.wear.repairPct * CFG.slotPrices[i]) * (1 + 0.3 * ((sv.level || 1) - 1)) * (sv.broken ? 1.5 : Math.max(0.2, (sv.wear || 0) / 100)));
+function repair(sv, i, auto) {
+  const p = repairCost(sv, i); if (S.money < p) return false;
+  S.money -= p; S.stats.bills += p; sv.wear = 0; sv.broken = false; sv.brokenFor = 0; S.stats.repairs = (S.stats.repairs || 0) + 1;
+  popups.push({ x: SLOTS[i].c + 0.5, y: SLOTS[i].r - 0.1, txt: auto ? `TECHNICIEN -${fmtN(p)} $` : `RÉPARÉ -${fmtN(p)} $`, life: 1.2 }); return true;
+}
 function freeRoom(sv) { return !serverRuns(sv) ? 0 : queueN() - sv.queue.length - sv.incoming; }
 
 // ---------- Chaleur ----------
@@ -423,7 +430,7 @@ const solarW = () => S.solars.length * CFG.solar.watts * sunFactor();
 
 // ---------- Énergie ----------
 function serverWatts(sv) {
-  if (!sv || sv.off || sv.crashed > 0) return 0;
+  if (!sv || sv.off || sv.broken || sv.crashed > 0) return 0;
   const P = CFG.power.server, size = coresN() / CFG.server.cores;   // plus de cœurs = plus de watts
   return (P[0] + (P[1] - P[0]) * sv.cores.length / coresN()) * size * levelHeat(sv) * Math.pow(0.9, lvl('eco'));
 }
@@ -624,7 +631,8 @@ function step(dt) {
     const x = SLOTS[i].c + 0.5, y = SLOTS[i].r;
     const t = tempAt(SLOTS[i].c, SLOTS[i].r);
     if (t > S.stats.maxTemp) S.stats.maxTemp = t;
-    if (sv.crashed > 0 || sv.off || S.power.tripped) {
+    if (sv.broken && lvl('tech') && (sv.brokenFor = (sv.brokenFor || 0) + dt) >= CFG.wear.techDelay) repair(sv, i, true);
+    if (sv.crashed > 0 || sv.off || sv.broken || S.power.tripped) {
       if (sv.crashed > 0) sv.crashed -= dt;
       for (const q of sv.queue) q.age += dt;
       sv.queue = sv.queue.filter(q => (q.age < tmo(q)) || (loseRequest(x, y), false));
@@ -635,6 +643,17 @@ function step(dt) {
       sv.cores.forEach(() => loseRequest(x, y));
       sv.cores = [];
       popups.push({ x, y: y - 0.3, txt: 'SURCHAUFFE !', life: 1.6, bad: true });
+      return;
+    }
+    // usure : plus vite à pleine charge et quand il fait chaud
+    const W = CFG.wear, ld = sv.cores.length / coresN();
+    sv.wear = (sv.wear || 0) + W.full * (W.idle + (1 - W.idle) * ld) * (1 + Math.max(0, t - W.hotFrom) / W.hotSpan) * dt;
+    if (sv.wear >= W.warn && !S.wearSeen) { S.wearSeen = true; S.banner = { txt: 'UN SERVEUR S\'USE — TOUCHE-LE POUR L\'ENTRETENIR', life: 4 }; }
+    if (lvl('tech') > 1 && sv.wear >= 85) repair(sv, i, true);
+    if (sv.wear >= 100) {
+      sv.wear = 100; sv.broken = true; sv.brokenFor = 0; S.stats.breakdowns = (S.stats.breakdowns || 0) + 1; sfx('crash');
+      [...sv.cores, ...sv.queue].forEach(() => loseRequest(x, y)); sv.cores = []; sv.queue = [];
+      popups.push({ x, y: y - 0.3, txt: 'EN PANNE !', life: 1.6, bad: true });
       return;
     }
     const speed = speedFactor(t);
@@ -931,7 +950,10 @@ function draw(dt) {
       const col = queueColor(sv.queue[j]);
       rr(X(c) + k(10.5 + (j % qc) * qw), Y(SR) + k(30.5 + (j / qc | 0) * 11), k(qw - 2.5), k(8), k(2), col || '#111A33', !!col);
     }
-    if ((sv.off || S.power.tripped) && sv.crashed <= 0) {
+    if (sv.broken) {
+      ctx.fillStyle = 'rgba(5,7,15,0.78)'; ctx.beginPath(); ctx.roundRect(X(c) + k(5), Y(SR) + k(4), k(54), k(54), k(6)); ctx.fill();
+      label('EN', X(c) + k(32), Y(SR) + k(25), C.red, k(10)); label('PANNE', X(c) + k(32), Y(SR) + k(38), C.red, k(10));
+    } else if ((sv.off || S.power.tripped) && sv.crashed <= 0) {
       ctx.fillStyle = 'rgba(5,7,15,0.72)'; ctx.beginPath(); ctx.roundRect(X(c) + k(5), Y(SR) + k(4), k(54), k(54), k(6)); ctx.fill();
       label(sv.off ? 'ÉTEINT' : 'HORS', X(c) + k(32), Y(SR) + k(sv.off ? 31 : 25), '#6C82B0', k(9));
       if (!sv.off) label('TENSION', X(c) + k(32), Y(SR) + k(37), '#6C82B0', k(9));
@@ -956,6 +978,8 @@ function draw(dt) {
     rr(X(c) + k(4), Y(SR) + k(62), k(56), k(22), k(5), 'rgba(8,13,28,0.92)');
     rr(X(c) + k(9), Y(SR) + k(65), k(46), k(3), k(1.5), '#1B2648');
     if (load > 0) rr(X(c) + k(9), Y(SR) + k(65), k(46) * load, k(3), k(1.5), load >= 1 ? C.amber : C.green, true);
+    const w = (sv.wear || 0) / 100;
+    if (w > 0.02) rr(X(c) + k(9), Y(SR) + k(80), k(46) * w, k(2), k(1), w >= 0.85 ? C.red : w >= CFG.wear.warn / 100 ? C.amber : '#3A5A8C', w >= CFG.wear.warn / 100);
     label(`S${i + 1}${sv.kind && sv.kind !== 'std' ? ' ' + kindOf(sv).name : ''}${(sv.level || 1) > 1 ? ' N' + sv.level : ''} · ${Math.round(t)}°`, X(c) + k(32), Y(SR) + k(76), tempColor(t), k(8.5), 1, t >= CFG.heat.slow1);
   });
 
@@ -1074,9 +1098,11 @@ function infoFor(sel) {
     [{ label: 'MODE', sub: MODES[(S.mode + 1) % MODES.length].id === 'rr' ? 'tour/tour' : 'moins chargé', run: () => { S.mode = (S.mode + 1) % MODES.length; } }]];
   if (typeof sel === 'number' && S.servers[sel]) {
     const sv = S.servers[sel], t = tempAt(SLOTS[sel].c, SLOTS[sel].r), f = speedFactor(t);
-    const state = sv.off ? 'ÉTEINT' : P.tripped ? 'HORS TENSION' : sv.crashed > 0 ? `ARRÊT D'URGENCE (${Math.ceil(sv.crashed)} s)` : f < 1 ? `RALENTI ×${f}` : 'OK';
-    return [`SRV ${sel + 1} ${kindOf(sv).name} · niv. ${sv.level || 1} — ${Math.round(t)} °C\n${state} · vitesse ×${levelSpeed(sv).toFixed(2).replace('.', ',')}\nFile ${sv.queue.length}/${queueN()} · ${fmtW(serverWatts(sv))}`,
-      [(sv.level || 1) < CFG.serverLevel.max ? { label: `NIVEAU ${(sv.level || 1) + 1}`, sub: `${fmtN(levelCost(sv))} $`, disabled: S.money < levelCost(sv),
+    const state = sv.broken ? 'EN PANNE' : sv.off ? 'ÉTEINT' : P.tripped ? 'HORS TENSION' : sv.crashed > 0 ? `ARRÊT D'URGENCE (${Math.ceil(sv.crashed)} s)` : f < 1 ? `RALENTI ×${f}` : 'OK';
+    const wr = Math.round(sv.wear || 0), rc = repairCost(sv, sel);
+    const fix = sv.broken || wr >= 20 ? { label: sv.broken ? 'RÉPARER' : 'ENTRETIEN', sub: `${fmtN(rc)} $`, tone: sv.broken || wr >= CFG.wear.warn ? 'danger' : '', disabled: S.money < rc, run: () => { repair(sv, sel); save(); } } : null;
+    return [`SRV ${sel + 1} ${kindOf(sv).name} · niv. ${sv.level || 1} — ${Math.round(t)} °C\n${state} · usure ${wr} %${sv.broken && lvl('tech') ? ` · technicien dans ${Math.max(0, Math.ceil(CFG.wear.techDelay - (sv.brokenFor || 0)))} s` : ''}\nFile ${sv.queue.length}/${queueN()} · ${fmtW(serverWatts(sv))}`,
+      [fix, (sv.level || 1) < CFG.serverLevel.max ? { label: `NIVEAU ${(sv.level || 1) + 1}`, sub: `${fmtN(levelCost(sv))} $`, disabled: S.money < levelCost(sv),
          run: () => { const p = levelCost(sv); if (buy(p)) { sv.level = (sv.level || 1) + 1; popups.push({ x: SLOTS[sel].c + 0.5, y: SLOTS[sel].r - 0.1, txt: `NIVEAU ${sv.level} !`, life: 1.2 }); save(); } } } : null,
        { label: sv.off ? 'ALLUMER' : 'ÉTEINDRE', tone: sv.off ? '' : 'ghost', run: () => {
         if (!sv.off) { [...sv.cores, ...sv.queue].forEach(() => loseRequest(SLOTS[sel].c + 0.5, SLOTS[sel].r)); sv.cores = []; sv.queue = []; }
@@ -1249,7 +1275,7 @@ function renderMenu() {
       ['Jour', dayNumber()], ['Objectifs', `${S.goalsDone.length}/${GOALS.length}`], ['Actions (bourse)', `${META.shares} · ${META.ipos} entrée(s)`], ['Clients', fmtN(S.users)], ['Record de clients', fmtN(st.maxUsers)],
       ['Satisfaction', Math.round(S.rep) + ' %'], ['Requêtes traitées', fmtN(S.processed)], ['Requêtes perdues', fmtN(S.lost)],
       ['Argent gagné', fmtN(st.earned) + ' $'], ['Factures d\'électricité', fmtN(st.bills) + ' $'],
-      ['Surchauffes', st.crashes], ['Disjoncteur sauté', st.trips], ['Température max', Math.round(st.maxTemp) + ' °C'],
+      ['Surchauffes', st.crashes], ['Pannes (usure)', st.breakdowns || 0], ['Réparations', st.repairs || 0], ['Disjoncteur sauté', st.trips], ['Température max', Math.round(st.maxTemp) + ' °C'],
       ['Attaques bloquées', `${st.ddosBlocked}/${st.ddosTotal}`],
     ];
     html = chartSVG() + `<table>${rows.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</table>`;
