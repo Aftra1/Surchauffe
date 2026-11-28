@@ -121,6 +121,29 @@ function checkAch(dt) {
   }
 }
 const sharesFor = maxUsers => Math.floor(Math.sqrt(maxUsers / 200));
+// ---------- Boutique d'actions : chaque action gagnée donne 1 point à dépenser (le bonus passif reste) ----------
+if (!Array.isArray(META.perks)) META.perks = [];
+if (META.points == null) META.points = META.shares;
+const PERKS = [
+  { id: 'cash',   name: 'Trésorerie',          txt: 'Commence chaque partie avec 2 000 $ de plus',     cost: 1 },
+  { id: 'fw',     name: 'Pare-feu inclus',     txt: 'Le pare-feu est déjà installé au départ',         cost: 1 },
+  { id: 'srv2',   name: 'Deuxième serveur',    txt: 'Commence avec 2 serveurs standard',               cost: 2 },
+  { id: 'turbo',  name: 'Ventilos d\'usine',   txt: 'Ventilos turbo niveau 1 offert',                  cost: 2 },
+  { id: 'tech',   name: 'Technicien fidèle',   txt: 'Le technicien (niv. 1) est déjà embauché',        cost: 3 },
+  { id: 'steel',  name: 'Matériel renforcé',   txt: 'Les serveurs s\'usent 30 % moins vite',            cost: 3 },
+  { id: 'room',   name: 'Grande salle',        txt: 'La salle est déjà agrandie',                      cost: 5 },
+  { id: 'brand',  name: 'Marque connue',       txt: 'Commence avec 100 clients au lieu de 25',         cost: 4 },
+];
+const hasPerk = id => META.perks.includes(id);
+function applyPerks() {
+  if (hasPerk('cash')) S.money += 2000;
+  if (hasPerk('fw')) S.firewall = 1;
+  if (hasPerk('srv2')) S.servers[1] = newServer();
+  if (hasPerk('turbo')) S.upg.cooling = Math.max(1, S.upg.cooling || 0);
+  if (hasPerk('tech')) S.upg.tech = Math.max(1, S.upg.tech || 0);
+  if (hasPerk('room')) { S.expanded = true; try { floorCache = null; resize(); } catch {} }
+  if (hasPerk('brand')) S.users = Math.max(S.users, 100);
+}
 const shareMoney = () => 1 + 0.1 * META.shares, shareUsers = () => 1 + 0.05 * META.shares;
 const lvl = id => (S.upg && S.upg[id]) || 0;
 const upgCost = u => Math.round(u.cost * Math.pow(u.growth, lvl(u.id)));
@@ -346,6 +369,7 @@ function newGame() {
     particles: [],
     build: null,
   };
+  applyPerks();
 }
 
 // ---------- Simulation ----------
@@ -697,7 +721,7 @@ function step(dt) {
     }
     // usure : plus vite à pleine charge et quand il fait chaud
     const W = CFG.wear, ld = sv.cores.length / coresN();
-    sv.wear = (sv.wear || 0) + W.full * (W.idle + (1 - W.idle) * ld) * (1 + Math.max(0, t - W.hotFrom) / W.hotSpan) * dt;
+    sv.wear = (sv.wear || 0) + (hasPerk('steel') ? 0.7 : 1) * W.full * (W.idle + (1 - W.idle) * ld) * (1 + Math.max(0, t - W.hotFrom) / W.hotSpan) * dt;
     if (sv.wear >= W.warn && !S.wearSeen) { S.wearSeen = true; S.banner = { txt: 'UN SERVEUR S\'USE — TOUCHE-LE POUR L\'ENTRETENIR', life: 4 }; }
     if (lvl('tech') > 1 && sv.wear >= 85) repair(sv, i, 'TECHNICIEN');
     if (sv.wear >= 100) {
@@ -1339,7 +1363,9 @@ function renderMenu() {
       `<small>Revends l'entreprise et recommence avec des actions permanentes : +10 % d'argent et +5 % de clients par action, +100 $ au départ.<br>` +
       (ok ? `Tu recevrais <b>${gain} action(s)</b> (record ${fmtN(S.stats.maxUsers)} clients).` : `Disponible à ${fmtN(IPO_MIN)} clients (record actuel : ${fmtN(S.stats.maxUsers)}).`) + `</small>` +
       (ok ? `<button data-ipo="1" class="ipo-btn">${ipoArmed > Date.now() ? 'TOUCHE ENCORE : TOUT RECOMMENCER' : `ENTRER EN BOURSE (+${gain})`}</button>` : '') + `</div>`;
-    html = ipo + `<p class="opt">${S.goalsDone.length} / ${GOALS.length} objectifs atteints</p>` + open.map(g => {
+    const shop = META.shares > 0 || META.perks.length ? `<div class="goal shop"><div class="goal-top"><b>Boutique d'actions</b><span>${META.points} point(s)</span></div><small>Chaque action gagnée en bourse donne 1 point. Les bonus achetés s'appliquent à chaque nouvelle partie (le bonus des actions reste).</small>` +
+      PERKS.map(pk => { const own = hasPerk(pk.id); return `<div class="perk${own ? ' own' : ''}"><div><b>${pk.name}</b><small>${pk.txt}</small></div>${own ? '<span>✓</span>' : `<button data-perk="${pk.id}" ${META.points < pk.cost ? 'disabled' : ''}>${pk.cost} pt</button>`}</div>`; }).join('') + `</div>` : '';
+    html = ipo + shop + `<p class="opt">${S.goalsDone.length} / ${GOALS.length} objectifs atteints</p>` + open.map(g => {
       const pct = Math.min(100, g.cur() / g.goal * 100);
       return `<div class="goal"><div class="goal-top"><b>${g.txt}</b><span>+${fmtN(g.reward)} $</span></div><div class="bar"><div style="width:${pct.toFixed(1)}%"></div></div>` +
         `<small>${fmtN(Math.min(g.cur(), g.goal))} / ${fmtN(g.goal)}</small></div>`;
@@ -1414,7 +1440,7 @@ $('menu-body').addEventListener('click', e => {
   if (b.dataset.ipo) {
     if (ipoArmed > Date.now()) {
       const gain = sharesFor(S.stats.maxUsers);
-      META.shares += gain; META.ipos++; saveMeta();
+      META.shares += gain; META.points = (META.points || 0) + gain; META.ipos++; saveMeta();
       try { localStorage.removeItem(SAVE_KEY); } catch {}
       const th = S.thermal; newGame(); S.thermal = th; S.started = true; S.tuto = 99; floorCache = null; resize();
       S.banner = { txt: `ENTRÉE EN BOURSE ! +${gain} ACTION(S) · ${META.shares} AU TOTAL`, life: 4 }; sfx('goal');
@@ -1422,6 +1448,7 @@ $('menu-body').addEventListener('click', e => {
     } else ipoArmed = Date.now() + 3000;
   }
   if (b.dataset.room) expandRoom();
+  if (b.dataset.perk) { const pk = PERKS.find(x => x.id === b.dataset.perk); if (pk && !hasPerk(pk.id) && META.points >= pk.cost) { META.points -= pk.cost; META.perks.push(pk.id); saveMeta(); S.banner = { txt: `BONUS DÉBLOQUÉ : ${pk.name.toUpperCase()} (prochaine partie)`, life: 3 }; sfx('goal'); } }
   if (b.dataset.rename) { const v = $('opt-name').value.trim(); if (v) { META.company = v.slice(0, 24); saveMeta(); $('menu-title').textContent = companyName().toUpperCase(); S.banner = { txt: `NOUVEAU NOM : ${companyName().toUpperCase()}`, life: 2.5 }; } }
   if (b.dataset.k && S.contract && S.contract.state === 'offer') {
     if (b.dataset.k === 'yes') { S.contract.state = 'active'; S.banner = { txt: `CONTRAT SIGNÉ AVEC ${S.contract.name.toUpperCase()}`, life: 3 }; }
