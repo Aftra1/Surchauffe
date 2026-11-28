@@ -7,7 +7,7 @@ const CFG = {
   dayLength: 360,             // secondes réelles pour 24 h de jeu (1 heure de jeu = 15 s)
   // Utilisateurs : ils font le trafic, et ils viennent (ou partent) selon la qualité du service
   users: { start: 40, perReq: 50,          // 50 utilisateurs = 1 requête/s en moyenne
-           gainFast: 0.02, gainSlow: 0.005, lossLost: 0.4, lossOffline: 0.5, min: 10 },
+           gainFast: 0.02, gainSlow: 0.005, lossLost: 0.15, lossOffline: 0.5, min: 10 },
   slotPrices: [0, 250, 2000, 8000, 20000, 45000, 90000, 160000], // prix des emplacements de serveur (le 1er est offert)
   roomPrice: 25000,                        // agrandir la salle : 2e rangée de 4 serveurs
   serverLevel: { max: 10, cost: 300, growth: 3, speed: 0.25, heat: 0.15 }, // niveaux de serveur
@@ -87,9 +87,134 @@ const UPGRADES = [
   { id: 'tech',      name: 'Technicien',         desc: 'Nettoie les ventilateurs bouchés et répare les serveurs en panne tout seul (niv. 2 : entretien préventif)', max: 2,  cost: 900,  growth: 3 },
 ];
 // Prestige : actions gagnées en entrant en bourse, permanentes (gardées d'une partie à l'autre)
-const META = (() => { try { return { shares: 0, ipos: 0, ...JSON.parse(localStorage.getItem('surchauffe-meta') || '{}') }; } catch { return { shares: 0, ipos: 0 }; } })();
-const saveMeta = () => { try { localStorage.setItem('surchauffe-meta', JSON.stringify(META)); } catch {} };
-const IPO_MIN = 2000;
+// GROSSE MISE À JOUR « Empire du cloud » : nouvelles clés de sauvegarde, tout le monde repart de zéro
+const META_KEY = 'surchauffe-meta-v2';
+const OLD_SAVE = (() => { try { return !!(localStorage.getItem('surchauffe-infini') || localStorage.getItem('surchauffe-meta')); } catch { return false; } })();
+try { localStorage.removeItem('surchauffe-infini'); localStorage.removeItem('surchauffe-meta'); } catch {}
+const META = (() => { try { return { shares: 0, ipos: 0, ...JSON.parse(localStorage.getItem(META_KEY) || '{}') }; } catch { return { shares: 0, ipos: 0 }; } })();
+const saveMeta = () => { try { localStorage.setItem(META_KEY, JSON.stringify(META)); } catch {} };
+// Rangs de l'entreprise : chaque rang donne 1 point de boutique et débloque du contenu
+const RANKS = [
+  { name: 'Garage',          at: 0 },
+  { name: 'Startup',         at: 1000,     unlock: 'la carte du monde et les datacenters' },
+  { name: 'PME',             at: 5000,     unlock: 'de nouvelles villes et les influenceurs' },
+  { name: 'Scale-up',        at: 50000,    unlock: 'la pub TV et les ingénieurs seniors' },
+  { name: 'Licorne',         at: 250000,   unlock: 'la pub mondiale' },
+  { name: 'Géant du cloud',  at: 1000000 },
+  { name: 'Empire mondial',  at: 10000000 },
+];
+// ===================== EMPIRE MONDIAL : datacenters sur la carte du monde =====================
+const REGIONS = {
+  eu: { name: 'Europe',           tz: 1,  w: 0.30 },
+  na: { name: 'Amérique du Nord', tz: -5, w: 0.30 },
+  sa: { name: 'Amérique du Sud',  tz: -3, w: 0.10 },
+  as: { name: 'Asie',             tz: 8,  w: 0.22 },
+  oc: { name: 'Océanie',          tz: 10, w: 0.08 },
+};
+const CITIES = [
+  { id: 'paris',     name: 'Paris',         reg: 'eu', lon: 2.35,   lat: 48.85, rank: 1, lx: 4, ly: 24 },
+  { id: 'londres',   name: 'Londres',       reg: 'eu', lon: -0.12,  lat: 51.5,  rank: 1, lx: -26, ly: 2 },
+  { id: 'newyork',   name: 'New York',      reg: 'na', lon: -74,    lat: 40.7,  rank: 1 },
+  { id: 'francfort', name: 'Francfort',     reg: 'eu', lon: 8.68,   lat: 50.11, rank: 2, lx: 30, ly: 4 },
+  { id: 'sanfran',   name: 'San Francisco', reg: 'na', lon: -122.4, lat: 37.8,  rank: 2 },
+  { id: 'tokyo',     name: 'Tokyo',         reg: 'as', lon: 139.7,  lat: 35.7,  rank: 3 },
+  { id: 'saopaulo',  name: 'São Paulo',     reg: 'sa', lon: -46.6,  lat: -23.5, rank: 3 },
+  { id: 'singapour', name: 'Singapour',     reg: 'as', lon: 103.8,  lat: 1.35,  rank: 4 },
+  { id: 'mumbai',    name: 'Mumbai',        reg: 'as', lon: 72.8,   lat: 19.1,  rank: 4 },
+  { id: 'sydney',    name: 'Sydney',        reg: 'oc', lon: 151.2,  lat: -33.9, rank: 4 },
+];
+const WCFG = {
+  dcPrices: [150e3, 600e3, 2.5e6, 10e6, 40e6, 150e6, 500e6, 1.5e9, 4e9, 1e10],
+  rackPrice: 20000, rackGrowth: 1.04, rackCap: 2500, rackUpkeep: 12,   // clients par baie, $/s par baie
+  coolPrice: 60000, coolMax: 3,                                            // +10 % de capacité par niveau, moins de surchauffes
+  mgrHire: 50000, mgrSalary: 15,
+  crisisEvery: [150, 320], mgrFix: 15, crisisMult: { panne: 0.5, surchauffe: 0.4, coupure: 0.2 },
+};
+const STAFF = {
+  ing:  { name: 'Ingénieurs',  txt: '+5 % de capacité des datacenters et +3 % de vitesse au QG chacun', salary: 8 },
+  com:  { name: 'Commerciaux', txt: '+2 % de croissance des clients chacun',                             salary: 6 },
+  tech: { name: 'Techniciens', txt: 'Règlent les crises des datacenters sans manager (plus vite à plusieurs)', salary: 5 },
+};
+const CAMPAIGNS = [                              // coût = ~40 $ par client gagné ; relances longues (le rythme reste sur plusieurs jours)
+  { id: 'web',   name: 'Pub sur le web',    gain: 0.03, cd: 10800,  cost: 1.2, rank: 0 },
+  { id: 'influ', name: 'Influenceurs',      gain: 0.06, cd: 43200,  cost: 2.4, rank: 2 },
+  { id: 'tv',    name: 'Pub à la télé',     gain: 0.10, cd: 86400, cost: 4,   rank: 3 },
+  { id: 'world', name: 'Campagne mondiale', gain: 0.20, cd: 259200, cost: 8,   rank: 4 },
+];
+const RIVALS = [
+  { id: 'nimbus',  name: 'NimbusHost',  users: 3000,    price: 250e3, rank: 1 },
+  { id: 'berry',   name: 'CloudBerry',  users: 40000,   price: 12e6,  rank: 3 },
+  { id: 'forge',   name: 'ByteForge',   users: 100000,  price: 150e6, rank: 4 },
+  { id: 'stratus', name: 'Stratus',     users: 500000,     price: 1.5e9, rank: 5 },
+  { id: 'mega',    name: 'MegaGrid',    users: 2.5e6,     price: 12e9,  rank: 6 },
+];
+const W = () => S.world || (S.world = { dcs: [], staff: { ing: 0, com: 0, tech: 0 }, cds: {}, bought: [], nextCrisis: 0, last: {} });
+const worldDCs = () => (S && S.world ? S.world.dcs : []);
+const cityOf = id => CITIES.find(c => c.id === id);
+const totalRacks = () => worldDCs().reduce((a, d) => a + d.racks, 0);
+const dcPrice = () => WCFG.dcPrices[Math.min(WCFG.dcPrices.length - 1, worldDCs().length)];
+const rackPrice2 = () => Math.round(WCFG.rackPrice * Math.pow(WCFG.rackGrowth, totalRacks()));
+const coolPrice = d => Math.round(WCFG.coolPrice * Math.pow(4, d.cool || 0) * (1 + worldDCs().length * 0.5));
+const staffN = k => (W().staff[k] || 0);
+const rankPay = () => 1 + 0.5 * (S.rank || 0);
+const staffHire = k => Math.round(STAFF[k].salary * 600 * Math.pow(1.25, staffN(k)) * rankPay());
+const salaries = () => Object.keys(STAFF).reduce((a, k) => a + staffN(k) * STAFF[k].salary * rankPay(), 0) + worldDCs().filter(d => d.mgr).length * WCFG.mgrSalary * rankPay();
+const dcCap = d => d.racks * WCFG.rackCap * (1 + 0.5 * Math.max(0, (S.rank || 0) - 3)) * (1 + 0.1 * (d.cool || 0)) * (1 + 0.05 * staffN('ing')) * (hasRes('dcopt') ? 1.25 : 1) * (d.crisis ? WCFG.crisisMult[d.crisis.type] : 1);
+const localHour = reg => ((hourOfDay() - 1 + REGIONS[reg].tz) % 24 + 24) % 24;
+const regionLoad = reg => 0.7 + 0.35 * Math.cos(2 * Math.PI * (localHour(reg) - 15) / 24);   // pic vers 15 h locale
+const roomW = () => (S.world && S.world.roomW != null ? S.world.roomW : 1);   // poids de la salle dans la satisfaction
+const roomRate = () => Math.max(1, Math.min(fiberCap(), capacity() / 2.5, Math.min(lbRateN(), netCap())));   // req/s que la salle QG peut vraiment traiter
+const roomClients = () => roomRate() / Math.max(0.3, dayMult()) * CFG.users.perReq;          // ce que la salle QG peut accueillir
+function worldFlow() {                            // répartition du trafic entre les régions et les datacenters
+  const C = S.users + contractUsers(), rest = Math.max(0, C - roomClients());
+  let served = 0, unmet = 0, spare = 0; const per = {};
+  for (const reg in REGIONS) {
+    const dem = rest * REGIONS[reg].w * regionLoad(reg), cap = worldDCs().filter(d => cityOf(d.city).reg === reg).reduce((a, d) => a + dcCap(d), 0);
+    const sv = Math.min(dem, cap); served += sv; unmet += dem - sv; spare += cap - sv; per[reg] = { dem, cap, sv };
+  }
+  const cross = Math.min(unmet, spare * 0.7);    // un autre continent peut aider, avec de la latence
+  served += cross; unmet -= cross;
+  return { C, rest, served, unmet, u: C > 0 ? unmet / C : 0, per, cap: worldDCs().reduce((a, d) => a + dcCap(d), 0) };
+}
+function stepWorld(dt) {
+  const w = W(), F = worldFlow(); w.last = F;
+  // revenus des datacenters et dépenses (baies, salaires)
+  const income = F.served / CFG.users.perReq * gainPerReq() * 1.8 * 0.85 * dt;
+  const costs = (totalRacks() * WCFG.rackUpkeep + salaries()) * dt;
+  S.money += income - costs; S.stats.earned += income; S.stats.bills += costs; S.stats.dcEarned = (S.stats.dcEarned || 0) + income;
+  // croissance : bouche-à-oreille (fort au début) + effet boule de neige, freinés si des clients ne sont pas servis
+  const sf = Math.max(0, Math.min(1, (S.rep - 40) / 45)), C = S.users;
+  const g = 0.018 * (1 + 0.02 * staffN('com')) * (hasRes('viral') ? 1.2 : 1) * shareUsers();
+  const organic = S.power.tripped ? 0 : sf * (2.5 * Math.max(0, 1 - C / 20000) + C * g / 3600) * Math.pow(1 - Math.min(1, F.u), 2);
+  const loss = C * F.u * 0.00006;
+  S.users = Math.max(CFG.users.min, S.users + (organic - loss) * dt); w.net = organic - loss;
+  // satisfaction : la part de clients servie par les datacenters compte autant que ce qui se passe dans la salle
+  const share = F.C > 0 ? Math.min(1, (F.served + F.unmet) / F.C) : 0; w.roomW = Math.max(0.05, 1 - share);
+  if (share > 0.01 || F.u > 0.02) S.rep += (100 * (1 - F.u) - S.rep) * Math.min(1, 0.15 * Math.max(share, F.u > 0.02 ? 0.5 : 0) * dt);
+  if (F.u > 0.1 && !catchup && (w.warnAt || 0) < S.t && worldDCs().length) { w.warnAt = S.t + 120; S.banner = { txt: `${Math.round(F.u * 100)} % DE TES CLIENTS NE SONT PAS SERVIS : AJOUTE DES BAIES`, life: 4, bad: true }; }
+  if (S.money < 0 && salaries() > 0 && (w.quitAt = (w.quitAt || 0) + dt) >= 60) {
+    w.quitAt = 0; const k = Object.keys(STAFF).find(x => staffN(x) > 0);
+    if (k) { w.staff[k]--; S.banner = { txt: `TRÉSORERIE NÉGATIVE : UN EMPLOYÉ (${STAFF[k].name.toUpperCase()}) DÉMISSIONNE`, life: 3.5, bad: true }; }
+    else { const d = worldDCs().find(x => x.mgr); if (d) { d.mgr = false; S.banner = { txt: 'TRÉSORERIE NÉGATIVE : UN MANAGER DÉMISSIONNE', life: 3.5, bad: true }; } }
+  }
+  // crises dans les datacenters (seulement quand tu joues)
+  for (const d of worldDCs()) if (d.crisis) {
+    d.crisis.age = (d.crisis.age || 0) + dt;
+    const fix = d.mgr ? WCFG.mgrFix : staffN('tech') ? 60 / (1 + 0.25 * staffN('tech')) : Infinity;
+    if (d.crisis.age >= fix) { d.crisis = null; S.stats.crisesFixed = (S.stats.crisesFixed || 0) + 1; }
+  }
+  if (!catchup && worldDCs().length && S.t >= (w.nextCrisis || 0)) {
+    w.nextCrisis = S.t + WCFG.crisisEvery[0] + rng() * (WCFG.crisisEvery[1] - WCFG.crisisEvery[0]);
+    if (w.nextCrisis && S.t > 60) {
+      const d = worldDCs()[Math.floor(rng() * worldDCs().length)];
+      if (d && !d.crisis) {
+        const types = ['panne', 'coupure', ...(rng() > (d.cool || 0) * 0.3 ? ['surchauffe', 'surchauffe'] : [])], type = types[Math.floor(rng() * types.length)];
+        d.crisis = { type, age: 0 }; S.banner = { txt: `CRISE À ${cityOf(d.city).name.toUpperCase()} : ${type.toUpperCase()} (OUVRE LA CARTE)`, life: 4, bad: true }; sfx('alarm');
+      }
+    }
+  }
+}
+const rankOf = u => RANKS.reduce((r, R2, i) => (u >= R2.at ? i : r), 0);
 // Sur PC (souris), « touche » devient « clique » partout
 const MOUSE = matchMedia('(hover: hover) and (pointer: fine)').matches;
 const T = txt => !MOUSE || !txt ? txt : txt.replace(/touche = /g, 'clic = ')
@@ -119,9 +244,10 @@ const ACH = [
   { id: 'day30',   name: 'Un mois sans fermer',  txt: 'Atteindre le jour 30',                     ok: () => dayNumber() >= 30 },
   { id: 'm1',      name: 'Millionnaire',         txt: 'Gagner 1 000 000 $ au total',              ok: () => S.stats.earned >= 1e6 },
   { id: 'u10k',    name: 'Géant du web',         txt: 'Atteindre 10 000 clients',                 ok: () => S.users >= 1e4 },
-  { id: 'dc',      name: 'Multi-site',          txt: 'Construire un datacenter',                 ok: () => !!S.dc },
-  { id: 'ipo',     name: 'Coté en bourse',       txt: 'Entrer en bourse une première fois',       ok: () => META.ipos >= 1 },
-  { id: 'sh10',    name: 'Actionnaire',          txt: 'Posséder 10 actions',                      ok: () => META.shares >= 10 },
+  { id: 'dc',      name: 'Multi-site',          txt: 'Construire un premier datacenter',         ok: () => worldDCs().length >= 1 },
+  { id: 'licorne', name: 'Licorne',              txt: 'Atteindre le rang Licorne (250 000 clients)', ok: () => (S.rank || 0) >= 4 },
+  { id: 'geant',   name: 'Géant du cloud',       txt: 'Atteindre 1 million de clients',           ok: () => (S.rank || 0) >= 5 },
+  { id: 'dc5',     name: 'Présence mondiale',    txt: 'Avoir 5 datacenters dans le monde',        ok: () => worldDCs().length >= 5 },
 ];
 // ---------- Missions du jour (renouvelées chaque jour réel, elles avancent aussi hors ligne) ----------
 const upgTotal = () => Object.values(S.upg).reduce((a, b) => a + b, 0);
@@ -159,8 +285,21 @@ function stepSaturation(dt) {
   const advice = worst === 'db' ? 'AJOUTE UN SERVEUR BDD' : worst === 'ai' ? 'AJOUTE UN SERVEUR GPU' : (worst === 'image' || worst === 'stream') ? 'AJOUTE UN GPU OU UN SERVEUR' : 'AJOUTE UN SERVEUR OU AMÉLIORE LE LOAD BALANCER';
   S.banner = { txt: `${REQ[worst].name.toUpperCase()} : ${n} PERDUES EN 10 s — ${advice}`, life: 4, bad: true }; S.satCool = S.t + 90;
 }
+const valuation = () => Math.round(Math.max(0, incomePerHour()) * 15 + S.users * 60 + S.money * 0.5);
+function stepRank() {
+  const r = rankOf(S.users);
+  if (r > (S.rank || 0)) {
+    S.rank = r; META.points = (META.points || 0) + 1;
+    const best = META.best || (META.best = { rank: 0, users: 0 }); best.rank = Math.max(best.rank, r); saveMeta();
+    S.banner = { txt: `NOUVEAU RANG : ${RANKS[r].name.toUpperCase()} ! +1 POINT DE BOUTIQUE`, life: 4.5 }; sfx('ipo');
+    if (!catchup) celebrate(RANKS[r].name.toUpperCase(), RANKS[r].unlock ? `Débloqué : ${RANKS[r].unlock}` : `${fmtN(RANKS[r].at)} clients`);
+  }
+  const best = META.best || (META.best = { rank: 0, users: 0 });
+  if (S.users > best.users) { best.users = Math.round(S.users); best.dcs = Math.max(best.dcs || 0, worldDCs().length); best.days = Math.max(best.days || 0, dayNumber()); }
+}
 function stepChallenge() {
-  if (!S.challenge || S.challengeDone || S.users < 2000) return;
+  stepRank();
+  if (!S.challenge || S.challengeDone || S.users < 5000) return;
   S.challengeDone = true; META.points = (META.points || 0) + 3; (META.challenges = META.challenges || []).includes(S.challenge) || META.challenges.push(S.challenge); saveMeta();
   S.banner = { txt: `DÉFI « ${CHALLENGES[S.challenge].name.toUpperCase()} » RÉUSSI : +3 POINTS DE BOUTIQUE`, life: 4.5 }; sfx('ipo'); celebrate('DÉFI RÉUSSI', CHALLENGES[S.challenge].name);
 }
@@ -250,6 +389,7 @@ const PERKS = [
   { id: 'brand',  name: 'Marque connue',       txt: 'Commence avec 100 clients au lieu de 25',         cost: 4 },
 ];
 const hasPerk = id => META.perks.includes(id);
+function applyPerk(id) { const was = META.perks; META.perks = [id]; applyPerks(); META.perks = was; }
 function applyPerks() {
   if (hasPerk('cash')) S.money += 2000;
   if (hasPerk('fw')) S.firewall = 1;
@@ -310,7 +450,13 @@ const GOALS = [
   { id: 'lvl5',   txt: 'Monter un serveur au niveau 5',     cur: maxLevel,             goal: 5,       reward: 25000 },
   { id: 'srv8',   txt: 'Remplir les 8 emplacements',        cur: srvCount,             goal: 8,       reward: 40000 },
   { id: 'c5000',  txt: 'Atteindre 5 000 clients',           cur: () => S.users,        goal: 5000,    reward: 80000 },
-  { id: 'req1m',  txt: 'Traiter 1 million de requêtes',     cur: () => S.processed,    goal: 1e6,     reward: 250000 },
+  { id: 'dc1',    txt: 'Construire un datacenter',          cur: () => worldDCs().length, goal: 1,    reward: 100000 },
+  { id: 'c25k',   txt: 'Atteindre 25 000 clients',          cur: () => S.users,        goal: 25000,   reward: 250000 },
+  { id: 'dc3',    txt: 'Avoir 3 datacenters',               cur: () => worldDCs().length, goal: 3,    reward: 1e6 },
+  { id: 'c100k',  txt: 'Atteindre 100 000 clients',         cur: () => S.users,        goal: 1e5,     reward: 3e6 },
+  { id: 'dc6',    txt: 'Avoir 6 datacenters',               cur: () => worldDCs().length, goal: 6,    reward: 2e7 },
+  { id: 'c1m',    txt: 'Atteindre 1 million de clients',    cur: () => S.users,        goal: 1e6,     reward: 1e8 },
+  { id: 'c10m',   txt: 'Atteindre 10 millions de clients',  cur: () => S.users,        goal: 1e7,     reward: 2e9 },
 ];
 // ---------- Sons (synthétisés, aucun fichier) et vibrations ----------
 const OPTS = (() => { try { return { sound: true, vibe: true, ...JSON.parse(localStorage.getItem('surchauffe-opts') || '{}') }; } catch { return { sound: true, vibe: true }; } })();
@@ -431,7 +577,7 @@ const contractSlots = () => S.users >= 3000 ? 3 : S.users >= 800 ? 2 : 1;
 function newContract() {
   const tk = Object.keys(TRAITS)[Math.floor(Math.random() * 4)];
   let extra = Math.round(Math.max(20, S.users * (0.2 + Math.random() * 0.15)));
-  let minSat = [80, 85, 90][Math.floor(Math.random() * 3)], dur = 360 + Math.round(Math.random() * 4) * 60, mult = 1;
+  let minSat = [75, 80, 85][Math.floor(Math.random() * 3)], dur = 360 + Math.round(Math.random() * 4) * 60, mult = 1;
   if (tk === 'exigeant') { minSat = Math.min(95, minSat + 5); mult = 1.3; }
   if (tk === 'payeur') { extra = Math.round(extra * 1.3); mult = 1.5; }
   if (tk === 'presse') { dur = Math.round(dur * 0.6); mult = 1.2; }
@@ -453,14 +599,14 @@ function stepContracts(dt) {
     K.left -= dt;
     K.bad = S.rep < K.minSat ? K.bad + dt : 0;
     if (K.bad >= CONTRACT.graceBad * (K.trait === 'patient' ? 2 : 1)) {       // contrat rompu
-      S.users = Math.max(CFG.users.min, S.users - K.extra * 0.25);
+      S.users = Math.max(CFG.users.min, S.users - K.extra * 0.05);
       if (K.penalty) { S.money -= K.penalty; S.stats.bills += K.penalty; }
-      S.banner = { txt: `CONTRAT ROMPU : ${K.name} PART (−${fmtN(K.extra * 0.25)} clients${K.penalty ? `, −${fmtN(K.penalty)} $` : ''})`, life: 4, bad: true }; sfx('alarm');
+      S.banner = { txt: `CONTRAT ROMPU : ${K.name} PART (−${fmtN(K.extra * 0.05)} clients${K.penalty ? `, −${fmtN(K.penalty)} $` : ''})`, life: 4, bad: true }; sfx('alarm');
       S.stats.contractsFailed = (S.stats.contractsFailed || 0) + 1; drop(); continue;
     }
     if (K.left <= 0) {                                    // contrat réussi
-      S.money += K.reward; S.stats.earned += K.reward; S.users += K.extra * 0.5;
-      S.banner = { txt: `CONTRAT RÉUSSI : +${fmtN(K.reward)} $ ET +${fmtN(K.extra * 0.5)} CLIENTS`, life: 4 }; sfx('goal');
+      S.money += K.reward; S.stats.earned += K.reward; S.users += K.extra * 0.01;
+      S.banner = { txt: `CONTRAT RÉUSSI : +${fmtN(K.reward)} $ ET +${fmtN(K.extra * 0.01)} CLIENTS`, life: 4 }; sfx('goal');
       S.stats.contractsDone = (S.stats.contractsDone || 0) + 1; drop();
     }
   }
@@ -482,7 +628,7 @@ function stepInvestor(dt) {
 }
 // ---------- Concurrent : il te prend des clients quand ta qualité baisse (ou pendant ses promos) ----------
 function stepRival(dt) {
-  if (S.users < 200) return;
+  if (S.users < 200 || (S.rival && S.rival.gone)) return;
   const R2 = S.rival || (S.rival = { name: 'NimbusHost', stolen: 0, promo: 0 });
   if (R2.promo > 0) R2.promo -= dt;
   const rate = (S.rep < 80 ? 0.0005 * (80 - S.rep) / 20 : 0) + (R2.promo > 0 ? 0.0003 : 0);
@@ -605,7 +751,7 @@ function startNewRun(opts = {}) {                 // nouvelle partie : normale, 
   S.seed = opts.seed ? String(opts.seed) : String(Math.floor(Math.random() * 1e6)); S.rngState = seedOf(S.seed);
   if (S.challenge === 'gpu') S.servers[0].kind = 'gpu';
   floorCache = null; resize(); menuOpen = false; $('menu').classList.add('hidden');
-  S.banner = { txt: S.challenge ? `DÉFI : ${CHALLENGES[S.challenge].name.toUpperCase()} — ATTEINS 2 000 CLIENTS` : S.hard ? 'MODE DIFFICILE : GAINS ×2' : `NOUVELLE PARTIE · GRAINE ${S.seed}`, life: 4 }; save();
+  S.banner = { txt: S.challenge ? `DÉFI : ${CHALLENGES[S.challenge].name.toUpperCase()} — ATTEINS 5 000 CLIENTS` : S.hard ? 'MODE DIFFICILE : GAINS ×2' : `NOUVELLE PARTIE · GRAINE ${S.seed}`, life: 4 }; save();
 }
 function newGame() {
   S = {
@@ -771,7 +917,7 @@ function isReserved(c, r) {
   if (r === internet.r && c >= internet.c && c < internet.c + internet.w) return true;
   if (r === lb.r && c >= lb.c && c < lb.c + lb.w) return true;
   if (r === panel.r && c >= panel.c && c < panel.c + panel.w) return true;
-  if ((S.expanded || S.dc) && r === dcSite.r && c >= dcSite.c && c < dcSite.c + dcSite.w) return true;
+  if (S.dc && r === dcSite.r && c >= dcSite.c && c < dcSite.c + dcSite.w) return true;
   if (SLOTS.some(sl => sl.c === c && sl.r === r)) return true;
   return false;
 }
@@ -960,17 +1106,16 @@ function journal() {                             // chaque bandeau est noté dan
 function step(dt) {
   if (!S.running) return;
   journal();
-  // bouche-à-oreille du lancement : des clients arrivent d'eux-mêmes tant que tu as moins de 500 clients et une bonne satisfaction
-  if (!S.power.tripped && S.rep >= 70 && S.users < 500) S.users += 0.4 * (1 - S.users / 500) * shareUsers() * dt;
+  stepWorld(dt);
   if (S.banner && (S.banner.life -= dt) <= 0) S.banner = null;
   S.t += dt;
 
   // 1. Arrivée Internet (rien n'arrive si le site est hors ligne)
   if (S.power.tripped) { S.spawnAcc = 0; S.users = Math.max(CFG.users.min, S.users - CFG.users.lossOffline * dt); S.rep += (0 - S.rep) * 0.05 * dt; }
   else {
-    const want = effectiveRate(), cap = fiberCap();
+    const want = effectiveRate(), cap = roomRate() * 0.85;   // le reste du trafic part vers les datacenters (ou n'est pas servi)
     S.spawnAcc += Math.min(want, cap) * dt;
-    if (want > cap * 1.05 && !catchup && (S.fiberHint || 0) < S.t) { S.fiberHint = S.t + 120; S.banner = { txt: 'LA FIBRE EST SATURÉE : AMÉLIORE « FIBRE OPTIQUE » OU TU PLAFONNES', life: 4, bad: true }; }
+    if (want > cap * 1.05 && !catchup && (S.fiberHint || 0) < S.t && worldDCs().length === 0) { S.fiberHint = S.t + 180; S.banner = { txt: (S.rank || 0) >= 1 ? 'TA SALLE EST PLEINE : CONSTRUIS UN DATACENTER (BOUTON GLOBE)' : fiberCap() <= roomRate() + 0.5 ? 'LA FIBRE EST SATURÉE : AMÉLIORE « FIBRE OPTIQUE »' : 'TA SALLE EST PLEINE : AJOUTE DES SERVEURS', life: 4, bad: true }; }
   }
   const types = S.spawnAcc >= 1 ? typeList() : null;
   while (S.spawnAcc >= 1) {
@@ -1093,8 +1238,8 @@ function step(dt) {
       S.processed++; sv.processed++; sv.earned = (sv.earned || 0) + g;
       S.processedWindow.push(S.t);
       const U = CFG.users, mk = Math.pow(1.15, lvl('marketing')) * shareUsers() * (hasRes('viral') ? 1.2 : 1) * launchBoost();
-      S.users += (fast ? U.gainFast : U.gainSlow) * mk;
-      S.rep += ((fast ? 100 : 60) - S.rep) * 0.005;   // satisfaction lissée sur ~200 requêtes
+      S.users += (fast ? U.gainFast : U.gainSlow) * mk * roomW();   // à grande échelle, la croissance vient surtout de la réputation globale
+      S.rep += ((fast ? 100 : 60) - S.rep) * 0.005 * roomW() * roomW();   // satisfaction lissée ; compte moins quand les datacenters servent la plupart des clients
       if (Math.random() < 0.3) popups.push({ x, y: y - 0.1, txt: `+${g.toFixed(g % 1 ? 2 : 0).replace('.', ',')} $`, life: 0.7 });
     }
     sv.cores = sv.cores.filter(q => q.left > 0);
@@ -1119,12 +1264,12 @@ function step(dt) {
 function serveFromDC(q) {
   const g = gainPerReq() * REQ[q.type || 'web'].gain * CFG.dc.margin; S.money += g; S.stats.earned += g; S.processed++; S.processedWindow.push(S.t);
   S.dc.served = (S.dc.served || 0) + 1; S.dc.flash = 0.3;
-  S.users += CFG.users.gainFast * Math.pow(1.15, lvl('marketing')) * shareUsers() * launchBoost(); S.rep += (100 - S.rep) * 0.005;
+  S.users += CFG.users.gainFast * Math.pow(1.15, lvl('marketing')) * shareUsers() * launchBoost() * roomW(); S.rep += (100 - S.rep) * 0.005 * roomW();
 }
 function serveFromCache(q) {                     // le cache répond tout de suite, sans serveur
   const g = gainPerReq() * 1.5; S.money += g; S.stats.earned += g; S.processed++; S.processedWindow.push(S.t);
   S.stats.cacheHits = (S.stats.cacheHits || 0) + 1;
-  S.users += CFG.users.gainFast * Math.pow(1.15, lvl('marketing')) * shareUsers() * launchBoost(); S.rep += (100 - S.rep) * 0.005;
+  S.users += CFG.users.gainFast * Math.pow(1.15, lvl('marketing')) * shareUsers() * launchBoost() * roomW(); S.rep += (100 - S.rep) * 0.005 * roomW();
 }
 function rescue(q) {                              // module Sauvegarde : la requête repart au load balancer
   if (!q || !gearOf('backup').length || S.lbBuffer.length >= lbBufferN()) return false;
@@ -1133,8 +1278,8 @@ function rescue(q) {                              // module Sauvegarde : la requ
 function loseRequest(x, y, q) {
   S.lost++;
   if (q) { const t = q.type || 'web', L = S.stats.lostBy || (S.stats.lostBy = {}); L[t] = (L[t] || 0) + 1; }
-  S.users = Math.max(CFG.users.min, S.users - CFG.users.lossLost);
-  S.rep += (0 - S.rep) * 0.005;
+  S.users = Math.max(CFG.users.min, S.users - CFG.users.lossLost * roomW());
+  S.rep += (0 - S.rep) * 0.005 * roomW();
   popups.push({ x, y: y - 0.1, txt: '-1 client', life: 0.9, bad: true });
   flash = 0.2;
 }
@@ -1360,7 +1505,7 @@ function draw(dt) {
   }
   if (S.selected === 'firewall') selectRing(firewall.c, firewall.r, 2, 1);
   // Datacenter (ou son emplacement une fois la salle agrandie)
-  if (S.dc || S.expanded) {
+  if (S.dc) {
     const x0 = X(dcSite.c) + k(4), y0 = Y(dcSite.r) + k(4), w = k(120), h = k(56);
     ctx.save(); ctx.setLineDash(S.dc ? [] : [k(5), k(4)]);
     ctx.fillStyle = S.dc ? '#0E1530' : 'rgba(8,13,28,.7)'; ctx.strokeStyle = S.dc ? C.violet : C.edge; ctx.lineWidth = 1.5;
@@ -1602,7 +1747,7 @@ function review() {
 }
 const DEFAULT_INFO = 'Touchez un module ou une case vide du sol.';
 const fmtW = w => `${Math.round(w)} W`;
-const fmtN = n => (n >= 1e6 ? (n / 1e6).toFixed(2) + 'M' : n >= 1e4 ? (n / 1e3).toFixed(1) + 'k' : Math.floor(n).toString()).replace('.', ',');
+const fmtN = n => (n >= 1e9 ? (n / 1e9).toFixed(2) + 'Md' : n >= 1e6 ? (n / 1e6).toFixed(2) + 'M' : n >= 1e4 ? (n / 1e3).toFixed(1) + 'k' : Math.floor(n).toString()).replace('.', ',');
 
 // Panneau d'info : texte + boutons d'action selon ce qui est sélectionné
 let actionMap = {}, actionsKey = '';
@@ -1767,6 +1912,7 @@ function infoFor(sel) {
 function updateHud() {
   const hd = hourOfDay(), h = Math.floor(hd), m = Math.floor((hd % 1) * 60);
   $('hud-time').textContent = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+  $('hud-val').textContent = `${RANKS[S.rank || 0].name.toUpperCase()}`;
   $('hud-phase').textContent = `${({ soleil: '☀', nuages: '⛅', pluie: '🌧' })[weather()]} JOUR ${dayNumber()}${gameSpeed === 0 ? ' · ⏸' : gameSpeed > 1 ? ` · ×${gameSpeed}` : ''}`;
   $('hud-rep').textContent = fmtN(S.users);
   $('hud-sat').textContent = `${Math.round(S.rep)} %`;
@@ -1791,6 +1937,8 @@ function updateHud() {
   $('g-power').style.background = P.tripped || ratio > 1 ? '#FF4D4D' : ratio > 0.85 ? '#FFB020' : '#00FFAA';
   $('g-power-txt').textContent = P.tripped && P.autoClear ? 'COUPURE' : P.tripped ? 'DISJONCTÉ' : P.outage > 0 ? (P.onUps ? 'ONDULEUR' : 'COUPURE') : `${Math.round(P.demand)}/${sup} W`;
 
+  $('btn-world').hidden = (S.rank || 0) < 1;
+  if (worldOpen) { if (performance.now() - wRendered > 1000) renderWorld(); drawWorldMap(); }   // texte rafraîchi 1×/s : les boutons restent faciles à toucher
   const [text, actions] = infoFor(S.selected);
   const eq = S.selected;
   if (!S.moving && eq && typeof eq === 'object' && MOVABLE.includes(eq.kind) && !(eq.kind === 'fan' && eq.blocked))
@@ -1816,7 +1964,7 @@ canvas.addEventListener('pointerdown', e => {
   if (c < 0 || r < 0 || c >= CFG.cols || r >= ROWS()) { S.selected = null; return; }
   if (r === panel.r && c >= panel.c && c < panel.c + panel.w) { S.selected = 'panel'; return; }
   if (r === firewall.r && c >= firewall.c && c < firewall.c + firewall.w) { S.selected = 'firewall'; return; }
-  if ((S.expanded || S.dc) && r === dcSite.r && c >= dcSite.c && c < dcSite.c + dcSite.w && !occupied(c, r)) { S.selected = 'dc'; return; }
+  if (S.dc && r === dcSite.r && c >= dcSite.c && c < dcSite.c + dcSite.w && !occupied(c, r)) { S.selected = 'dc'; return; }
   if (r === lb.r && c >= lb.c && c < lb.c + lb.w) {
     if (S.selected === 'lb') S.mode = (S.mode + 1) % MODES.length;
     S.selected = 'lb'; return;
@@ -1926,12 +2074,7 @@ function renderMenu() {
     }).join('') + rd + eco;
   } else if (menuTab === 'goals') {
     const open = GOALS.filter(g => !S.goalsDone.includes(g.id)).slice(0, 4);
-    const gain = sharesFor(S.stats.maxUsers), ok = S.stats.maxUsers >= IPO_MIN && gain > 0;
-    const ipo = `<div class="goal ipo"><div class="goal-top"><b>Entrée en bourse</b><span>${META.shares} action(s)</span></div>` +
-      `<small>Revends l'entreprise et recommence avec des actions permanentes : +10 % d'argent et +5 % de clients par action, +100 $ au départ.<br>` +
-      (ok ? `Tu recevrais <b>${gain} action(s)</b> (record ${fmtN(S.stats.maxUsers)} clients).` : `Disponible à ${fmtN(IPO_MIN)} clients (record actuel : ${fmtN(S.stats.maxUsers)}).`) + `</small>` +
-      (ok ? `<button data-ipo="1" class="ipo-btn">${ipoArmed > Date.now() ? 'TOUCHE ENCORE : TOUT RECOMMENCER' : `ENTRER EN BOURSE (+${gain})`}</button>` : '') + `</div>`;
-    const shop = META.shares > 0 || META.perks.length ? `<div class="goal shop"><div class="goal-top"><b>Boutique d'actions</b><span>${META.points} point(s)</span></div><small>Chaque action gagnée en bourse donne 1 point. Les bonus achetés s'appliquent à chaque nouvelle partie (le bonus des actions reste).</small>` +
+    const shop = (S.rank || 0) >= 1 || META.points > 0 || META.perks.length ? `<div class="goal shop"><div class="goal-top"><b>Boutique de bonus</b><span>${META.points} point(s)</span></div><small>Chaque nouveau rang d'entreprise donne 1 point (et chaque défi réussi 3). Un bonus acheté s'applique tout de suite, et aussi à tes prochaines parties.</small>` +
       PERKS.map(pk => { const own = hasPerk(pk.id); return `<div class="perk${own ? ' own' : ''}"><div><b>${pk.name}</b><small>${pk.txt}</small></div>${own ? '<span>✓</span>' : `<button data-perk="${pk.id}" ${META.points < pk.cost ? 'disabled' : ''}>${pk.cost} pt</button>`}</div>`; }).join('') + `</div>` : '';
     const dl = S.daily ? S.daily.list : [];
     const now = new Date(), mid = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1), left = Math.max(0, mid - now) / 1000;
@@ -1940,10 +2083,10 @@ function renderMenu() {
         return `<div class="mission${m.done ? ' done' : ''}"><div class="goal-top"><small>${m.done ? '✓ ' : ''}${M.txt(m.goal)}</small><span>+${fmtN(m.reward)} $</span></div><div class="bar"><div style="width:${(v / m.goal * 100).toFixed(1)}%"></div></div></div>`; }).join('') + `</div>`;
     const wk = S.weekly, WW = wk && WEEKLY.find(x => x.id === wk.id);
     const weekly = wk ? `<div class="goal daily"><div class="goal-top"><b>Défi de la semaine</b><span>+${fmtN(wk.reward)} $</span></div><small>${wk.done ? '✓ ' : ''}${WW.txt(wk.goal)}</small><div class="bar"><div style="width:${Math.min(100, (WW.stat() - wk.base) / wk.goal * 100).toFixed(1)}%"></div></div></div>` : '';
-    const merge = META.ipos >= 1 ? `<div class="goal shop"><div class="goal-top"><b>Fusion d'entreprises</b><span>${META.merges || 0} fusion(s)</span></div><small>Après 3 entrées en bourse et 20 actions : fusionne avec un géant. Tes actions repartent à 0 (tes points de boutique restent), mais TOUS tes gains sont multipliés par 1,5 de plus, pour toujours.</small>` +
-      (META.ipos >= 3 && META.shares >= 20 ? `<button data-merge="1" class="ipo-btn">${mergeArmed > Date.now() ? 'TOUCHE ENCORE : FUSIONNER' : 'FUSIONNER'}</button>` : `<small>Progression : ${META.ipos}/3 entrées · ${META.shares}/20 actions</small>`) + `</div>` : '';
     const endless = S.endless ? `<div class="goal"><div class="goal-top"><b>Objectif bonus ${S.endless.n} : ${endlessTxt(S.endless)}</b><span>+${fmtN(S.endless.reward)} $</span></div><div class="bar"><div style="width:${Math.min(100, endlessCur(S.endless) / S.endless.goal * 100).toFixed(1)}%"></div></div></div>` : '';
-    html = daily + weekly + ipo + merge + shop + endless + `<p class="opt">${S.goalsDone.length} / ${GOALS.length} objectifs atteints</p>` + open.map(g => {
+    const rk = S.rank || 0, nx = RANKS[rk + 1];
+    const rank = `<div class="goal ipo"><div class="goal-top"><b>Rang : ${RANKS[rk].name}</b><span>${rk + 1}/${RANKS.length}</span></div>` + (nx ? `<div class="bar"><div style="width:${Math.min(100, S.users / nx.at * 100).toFixed(1)}%"></div></div><small>Prochain rang : ${nx.name} à ${fmtN(nx.at)} clients${nx.unlock ? ` — débloque ${nx.unlock}` : ''}</small>` : '<small>Rang maximum atteint !</small>') + `</div>`;
+    html = rank + daily + weekly + shop + endless + `<p class="opt">${S.goalsDone.length} / ${GOALS.length} objectifs atteints</p>` + open.map(g => {
       const pct = Math.min(100, g.cur() / g.goal * 100);
       return `<div class="goal"><div class="goal-top"><b>${g.txt}</b><span>+${fmtN(g.reward)} $</span></div><div class="bar"><div style="width:${pct.toFixed(1)}%"></div></div>` +
         `<small>${fmtN(Math.min(g.cur(), g.goal))} / ${fmtN(g.goal)}</small></div>`;
@@ -1953,7 +2096,7 @@ function renderMenu() {
     const card = K => {
       const T2 = TRAITS[K.trait] || TRAITS.patient, logo = `<span class="logo" style="background:${K.color || '#3BA0FF'}">${K.name.slice(0, 2).toUpperCase()}</span>`;
       const info = `<div class="goal-top"><b>${logo}${K.name}</b><span>+${fmtN(K.reward)} $</span></div>` +
-        `<small><b class="trait">${T2.name}</b> — ${T2.txt}${K.penalty ? ` · <b class="warn">À PÉNALITÉ : −${fmtN(K.penalty)} $ si rompu</b>` : ''}<br>+${fmtN(K.extra)} clients pendant ${Math.round(K.dur / 60)} min · satisfaction ≥ ${K.minSat} %<br>Si la satisfaction reste sous ${K.minSat} % plus de ${CONTRACT.graceBad * (K.trait === 'patient' ? 2 : 1)} s : rompu, −${fmtN(K.extra * 0.25)} clients.<br>Charge au pic avec ce contrat : <b class="${peakLoad(K.extra) > capacity() * 0.8 ? 'warn' : 'okc'}">${peakLoad(K.extra).toFixed(1).replace('.', ',')} req/s</b> · ta capacité ≈ ${capacity().toFixed(0)} req/s</small>`;
+        `<small><b class="trait">${T2.name}</b> — ${T2.txt}${K.penalty ? ` · <b class="warn">À PÉNALITÉ : −${fmtN(K.penalty)} $ si rompu</b>` : ''}<br>+${fmtN(K.extra)} clients pendant ${Math.round(K.dur / 60)} min · satisfaction ≥ ${K.minSat} %<br>Si la satisfaction reste sous ${K.minSat} % plus de ${CONTRACT.graceBad * (K.trait === 'patient' ? 2 : 1)} s : rompu, −${fmtN(K.extra * 0.05)} clients.<br>Charge au pic avec ce contrat : <b class="${peakLoad(K.extra) > capacity() * 0.8 ? 'warn' : 'okc'}">${peakLoad(K.extra).toFixed(1).replace('.', ',')} req/s</b> · ta capacité ≈ ${capacity().toFixed(0)} req/s</small>`;
       if (K.state === 'offer') return `<div class="goal contract">${info}<p class="opt">Offre valable encore ${Math.ceil(K.expire)} s</p><div class="row2"><button data-k="yes:${K.id}">ACCEPTER</button><button data-k="no:${K.id}" class="ghost">REFUSER</button></div></div>`;
       return `<div class="goal contract">${info}<div class="bar"><div style="width:${(100 - K.left / K.dur * 100).toFixed(1)}%"></div></div><small>Reste ${fmtDur(K.left)} · satisfaction ${Math.round(S.rep)} %${K.bad > 0 ? ` · <b class="warn">sous le seuil depuis ${Math.ceil(K.bad)} s !</b>` : ''}</small></div>`;
     };
@@ -1966,12 +2109,11 @@ function renderMenu() {
       inv + rival + `<p class="opt">Contrats réussis : ${S.stats.contractsDone || 0} · rompus : ${S.stats.contractsFailed || 0}</p>`;
   } else if (menuTab === 'ach') {
     S.newAch = false;
-    html = `<p class="opt">${META.ach.length} / ${ACH.length} succès débloqués · ils restent même après une entrée en bourse</p><div class="achs">` + ACH.map(a => {
+    html = `<p class="opt">${META.ach.length} / ${ACH.length} succès débloqués · ils restent même si tu recommences une partie</p><div class="achs">` + ACH.map(a => {
       const on = META.ach.includes(a.id);
       return `<div class="ach ${on ? 'on' : ''}"><span class="ach-ic">${on ? '🏆' : '🔒'}</span><div><b>${a.name}</b><small>${a.txt}</small></div></div>`;
     }).join('') + '</div>' +
-      `<p class="opt-h">Classement de tes parties (entrées en bourse)</p>` +
-      ((META.records || []).length ? `<table class="ranks"><tr><th>#</th><th>Entreprise</th><th>Clients</th><th>Gagné</th><th>Durée</th></tr>` + META.records.map((r, i) => `<tr><td>${i + 1}</td><td>${r.company}<small>${r.mode} · ${r.date}</small></td><td>${fmtN(r.users)}</td><td>${fmtN(r.earned)} $</td><td>${fmtDur(r.min * 60)}</td></tr>`).join('') + `</table>` : `<p class="opt">Ton premier record s'inscrira à ta première entrée en bourse.</p>`) +
+      `<p class="opt-h">Tes records</p>` + (() => { const b = META.best || {}; return `<table class="ranks"><tr><td>Meilleur rang</td><td>${RANKS[b.rank || 0].name}</td></tr><tr><td>Record de clients</td><td>${fmtN(b.users || 0)}</td></tr><tr><td>Datacenters</td><td>${b.dcs || 0}</td></tr><tr><td>Jours tenus</td><td>${b.days || 0}</td></tr></table>`; })() +
       `<p class="opt">Défis réussis : ${(META.challenges || []).map(c => CHALLENGES[c].name).join(', ') || 'aucun'}</p>`;
   } else if (menuTab === 'help') {
     const H = (t, x) => `<div class="help"><b>${t}</b><p>${x}</p></div>`;
@@ -1989,10 +2131,11 @@ function renderMenu() {
       H('Clients', 'Jusqu\'à 3 contrats en même temps, chacun avec une personnalité ; certains ont une pénalité. Investisseurs et concurrent dans l\'onglet CONTRATS.') +
       H('Contrôles', 'Touche l\'heure (en haut à gauche) : vitesse ×1, ×2, ×4 ou pause. Sur PC : molette = zoom, clic droit = déplacer la vue, double-clic = vue normale, glisser-déposer les équipements, Espace = pause, Ctrl+Z = annuler.') +
       H('Hors ligne', 'Ton usine continue de tourner : 10 min sont simulées en détail, la suite au même rythme.') +
-      H('Progression', 'Objectifs, missions du jour, contrats de gros clients, succès. À 2 000 clients : entrée en bourse (on recommence avec des actions et une boutique de bonus permanents). Datacenter en fin de partie.');
+      H('Progression', 'Rangs : Garage → Startup (1 000 clients : carte du monde) → PME (5 000) → Scale-up (50 000) → Licorne (250 000) → Géant du cloud (1 M) → Empire mondial (10 M). Chaque rang donne 1 point de boutique. Objectifs, missions du jour, défi de la semaine, contrats, succès.') +
+      H('La société (bouton globe)', 'Dès le rang Startup : construis des datacenters dans les grandes villes, ajoute des baies, du refroidissement et un manager. Chaque région a ses heures de pointe. Embauche une équipe, lance des campagnes marketing et rachète tes concurrents.');
   } else if (menuTab === 'stats') {
     const st = S.stats, rows = [
-      ['Jour', dayNumber()], ['Objectifs', `${S.goalsDone.length}/${GOALS.length}`], ['Actions (bourse)', `${META.shares} · ${META.ipos} entrée(s)`], ['Clients', fmtN(S.users)], ['Record de clients', fmtN(st.maxUsers)],
+      ['Jour', dayNumber()], ['Objectifs', `${S.goalsDone.length}/${GOALS.length}`], ['Rang', RANKS[S.rank || 0].name], ['Valorisation', fmtN(valuation()) + ' $'], ['Clients', fmtN(S.users)], ['Record de clients', fmtN(st.maxUsers)],
       ['Satisfaction', Math.round(S.rep) + ' %'], ['Requêtes traitées', fmtN(S.processed)], ['Requêtes perdues', fmtN(S.lost)], ...Object.keys(REQ).filter(t => (S.stats.lostBy || {})[t]).map(t => [`· dont ${REQ[t].name}`, fmtN(S.stats.lostBy[t])]),
       ['Revenus actuels (net)', `${fmtN(Math.max(0, incomePerHour()))} $/h`], ['Argent gagné', fmtN(st.earned) + ' $'], ['Factures d\'électricité', fmtN(st.bills) + ' $'], ['Économisé grâce au solaire', fmtN(st.solarSaved || 0) + ' $'],
       ['Surchauffes', st.crashes], ['Pannes (usure)', st.breakdowns || 0], ['Bridages (chaleur)', st.throttles || 0], ['Réparations', st.repairs || 0], ['Graine de la partie', S.seed || '?'], ['Mode', S.challenge ? 'Défi : ' + CHALLENGES[S.challenge].name : S.hard ? 'Difficile' : 'Normal'], ['Missions du jour réussies', st.missions || 0], ['Clients pris par le concurrent', fmtN(S.rival ? S.rival.stolen : 0)], ['Bugs corrigés', st.bugsFixed || 0], ['Achats du gestionnaire', st.autoBuys || 0], ['Disjoncteur sauté', st.trips], ['Température max', Math.round(st.maxTemp) + ' °C'],
@@ -2011,7 +2154,7 @@ function renderMenu() {
         return `<button data-skin="${sk.id}" class="skin${on ? ' on' : ''}" ${ok ? '' : 'disabled'} style="--tint:${sk.tint || 'transparent'}"><i></i>${sk.name}<small>${ok ? (on ? 'choisie' : '') : `🔒 ${sk.need} succès`}</small></button>`; }).join('') + `</div>` +
       `<p class="opt-h">Nouvelle partie (remplace la partie en cours)</p><input id="seed-in" class="seed" maxlength="12" placeholder="Graine (facultatif) — ta graine : ${S.seed || '?'}">` +
       `<div class="row2 toggles"><button data-run="normal">NORMALE</button><button data-run="hard" class="danger2">DIFFICILE (gains ×2)</button></div>` +
-      `<div class="challenges">` + Object.entries(CHALLENGES).map(([id, c]) => `<button data-run="${id}" class="ghost"><b>Défi : ${c.name}</b><small>${c.txt} Objectif 2 000 clients · +3 points${(META.challenges || []).includes(id) ? ' · ✓ réussi' : ''}</small></button>`).join('') + `</div>` +
+      `<div class="challenges">` + Object.entries(CHALLENGES).map(([id, c]) => `<button data-run="${id}" class="ghost"><b>Défi : ${c.name}</b><small>${c.txt} Objectif 5 000 clients · +3 points${(META.challenges || []).includes(id) ? ' · ✓ réussi' : ''}</small></button>`).join('') + `</div>` +
       (runArmed && runArmed.until > Date.now() ? `<p class="opt warn">Touche encore « ${runArmed.label} » pour confirmer : ta partie actuelle sera remplacée.</p>` : '') +
       `<p class="opt-h">Partager ma salle</p>` +
       (layoutCode ? `<textarea readonly rows="2">${layoutCode}</textarea>` : `<button data-layout="1" class="wide">CRÉER UN CODE DE MA SALLE</button>`) +
@@ -2035,11 +2178,13 @@ document.addEventListener('keydown', e => {
   if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') { if (e.key === 'Enter' && e.target.id === 'ov-name') $('ov-btn').click(); return; }
   const k = e.key.toLowerCase();
   if (k === 'escape') {
-    if (!$('build').classList.contains('hidden')) closeBuild();
+    if (worldOpen) $('world-close').click();
+    else if (!$('build').classList.contains('hidden')) closeBuild();
     else if (menuOpen) $('menu-close').click();
     else { S.selected = null; S.slotSel = null; S.build = null; }
   } else if (k === 'm') { menuOpen ? $('menu-close').click() : $('btn-menu').click(); }
   else if (k === 't') $('btn-thermal').click();
+  else if (k === 'g' && (S.rank || 0) >= 1) worldOpen ? $('world-close').click() : openWorld();
   else if (k === ' ' || k === 'p') { e.preventDefault(); gameSpeed = gameSpeed === 0 ? 1 : 0; S.banner = { txt: gameSpeed ? 'REPRISE' : 'PAUSE', life: 1.2 }; }
   else if (k === '+' || k === '=') cycleSpeed(1);
   else if (k === '-') cycleSpeed(-1);
@@ -2104,36 +2249,130 @@ if (MOUSE) canvas.addEventListener('pointermove', e => {
 canvas.addEventListener('pointerleave', () => { $('hovertip').hidden = true; });
 document.querySelector('#hud .stat').addEventListener('click', () => cycleSpeed());
 $('undo').addEventListener('click', doUndo);
+// ===================== Écran SOCIÉTÉ (carte du monde, équipe, marketing, rachats) =====================
+let worldOpen = false, wTab = 'map', wSel = 'paris', wRendered = 0;
+const CONTINENTS = [
+  [[-168,66],[-140,70],[-95,72],[-75,62],[-60,55],[-55,48],[-67,44],[-75,35],[-81,25],[-97,25],[-105,20],[-95,16],[-83,9],[-78,8],[-90,15],[-105,22],[-115,30],[-124,40],[-125,49],[-135,57],[-150,60],[-165,60]],
+  [[-50,60],[-40,65],[-20,72],[-30,82],[-60,80],[-70,77],[-55,68]],
+  [[-78,8],[-60,10],[-50,0],[-35,-6],[-40,-22],[-48,-28],[-58,-38],[-65,-50],[-72,-52],[-74,-40],[-71,-20],[-80,-5],[-80,2]],
+  [[-10,36],[-9,43],[-2,44],[-5,48],[0,50],[5,54],[8,57],[5,62],[15,69],[28,71],[40,67],[45,55],[40,46],[30,46],[28,41],[23,37],[15,38],[12,44],[3,42]],
+  [[-5,50],[1,51],[0,53],[-3,56],[-5,58],[-6,55]],
+  [[-17,15],[-12,28],[-6,36],[10,37],[32,31],[35,28],[43,12],[51,11],[40,-3],[40,-15],[33,-25],[20,-35],[15,-28],[12,-15],[10,-1],[6,4],[-8,5],[-15,10]],
+  [[28,41],[40,46],[45,55],[40,67],[60,70],[80,73],[110,77],[140,72],[170,70],[180,66],[160,60],[140,55],[135,45],[127,38],[121,31],[120,22],[108,20],[105,10],[100,13],[98,8],[103,1],[98,16],[92,22],[80,15],[77,8],[72,20],[66,25],[57,25],[52,27],[48,30],[44,38],[36,36]],
+  [[130,31],[140,35],[142,43],[145,44],[140,40],[135,34]],
+  [[114,-22],[122,-18],[130,-12],[137,-12],[142,-11],[146,-19],[153,-26],[150,-37],[140,-38],[130,-32],[115,-34]],
+  [[95,5],[105,-6],[115,-8],[125,-9],[120,-2],[110,2],[100,2]],
+];
+function mapXY(lon, lat, w, h) { return [(lon + 170) / 345 * w, (78 - lat) / 135 * h]; }
+function drawWorldMap() {
+  const cv = $('world-map'); if (!cv || cv.hidden) return;
+  const dpr = Math.min(2, devicePixelRatio || 1), w = cv.clientWidth, h = cv.clientHeight;
+  if (cv.width !== Math.round(w * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
+  const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.fillStyle = '#080D1C'; g.fillRect(0, 0, w, h);
+  g.strokeStyle = 'rgba(59,80,136,.25)'; g.lineWidth = 1;
+  for (let x = 0; x < w; x += w / 12) { g.beginPath(); g.moveTo(x, 0); g.lineTo(x, h); g.stroke(); }
+  for (let y = 0; y < h; y += h / 6) { g.beginPath(); g.moveTo(0, y); g.lineTo(w, y); g.stroke(); }
+  // nuit : bande sombre là où il fait nuit (heure du jeu = heure de Paris)
+  const h0 = hourOfDay();
+  for (let i = 0; i < 48; i++) { const lon = -170 + i * 345 / 48, lh = ((h0 - 1 + lon / 15) % 24 + 24) % 24; if (lh < 6 || lh > 21) { const [x] = mapXY(lon, 0, w, h); g.fillStyle = 'rgba(3,5,20,.45)'; g.fillRect(x, 0, w / 48 + 1, h); } }
+  g.fillStyle = 'rgba(59,160,255,.13)'; g.strokeStyle = 'rgba(59,160,255,.45)'; g.lineWidth = 1.2;
+  for (const poly of CONTINENTS) { g.beginPath(); poly.forEach(([lo, la], i) => { const [x, y] = mapXY(lo, la, w, h); i ? g.lineTo(x, y) : g.moveTo(x, y); }); g.closePath(); g.fill(); g.stroke(); }
+  // liaisons entre le QG et les datacenters
+  const [px, py] = mapXY(2.35, 48.85, w, h), t = performance.now() / 1000;
+  for (const d of worldDCs()) { const c = cityOf(d.city), [x, y] = mapXY(c.lon, c.lat, w, h);
+    g.strokeStyle = d.crisis ? 'rgba(255,77,77,.5)' : 'rgba(160,124,255,.45)'; g.setLineDash([4, 4]); g.lineDashOffset = -t * 20; g.beginPath(); g.moveTo(px, py); g.quadraticCurveTo((px + x) / 2, Math.min(py, y) - 30, x, y); g.stroke(); g.setLineDash([]); }
+  for (const c of CITIES) {
+    const [x, y] = mapXY(c.lon, c.lat, w, h), d = worldDCs().find(o => o.city === c.id), open = (S.rank || 0) >= c.rank, sel = wSel === c.id;
+    if (d) { const pulse = 6 + 2 * Math.sin(t * 3); g.fillStyle = d.crisis ? (Math.floor(t * 4) % 2 ? '#FF4D4D' : '#7A1E2A') : '#A07CFF'; g.shadowColor = g.fillStyle; g.shadowBlur = 12; g.beginPath(); g.arc(x, y, pulse, 0, Math.PI * 2); g.fill(); g.shadowBlur = 0;
+      g.fillStyle = '#E6F4FF'; g.font = `700 10px ${FONT}`; g.textAlign = 'center'; g.fillText(d.racks, x, y + 3.5); }
+    else { g.strokeStyle = open ? '#00DCFF' : '#2A3A66'; g.lineWidth = 1.5; g.beginPath(); g.arc(x, y, 4.5, 0, Math.PI * 2); g.stroke(); }
+    if (sel) { g.strokeStyle = '#FFB020'; g.lineWidth = 2; g.setLineDash([3, 3]); g.beginPath(); g.arc(x, y, 12, 0, Math.PI * 2); g.stroke(); g.setLineDash([]); }
+    g.fillStyle = open || d ? '#9FB6DA' : '#3B5088'; g.font = `600 9px ${FONT}`; g.textAlign = 'center'; g.fillText(c.name, x + (c.lx || 0), y - 10 + (c.ly || 0));
+  }
+  g.fillStyle = '#00FFAA'; g.beginPath(); g.arc(px, py, 2.5, 0, Math.PI * 2); g.fill();      // QG
+}
+function renderWorld() {
+  wRendered = performance.now();
+  const w = W(), F = w.last && w.last.C != null ? w.last : worldFlow(), rk = S.rank || 0;
+  $('world-title').textContent = `${companyName().toUpperCase()} · ${RANKS[rk].name.toUpperCase()}`;
+  document.querySelectorAll('#world-tabs button').forEach(b => b.classList.toggle('on', b.dataset.wtab === wTab));
+  $('world-sum').innerHTML = `<div><b>${fmtN(S.users)}</b><small>clients</small></div><div><b>${fmtN(roomClients() + F.cap)}</b><small>capacité</small></div>` +
+    `<div><b class="${F.u > 0.05 ? 'warn' : 'okc'}">${Math.round((1 - F.u) * 100)} %</b><small>servis</small></div><div><b>${fmtN(valuation())} $</b><small>valeur</small></div>`;
+  $('world-map').hidden = wTab !== 'map';
+  let html = '';
+  if (wTab === 'map') {
+    const c = cityOf(wSel), d = worldDCs().find(o => o.city === wSel), open = rk >= c.rank, reg = REGIONS[c.reg];
+    const pr = F.per && F.per[c.reg] ? F.per[c.reg] : { dem: 0, cap: 0 };
+    if (!d) html = `<div class="goal"><div class="goal-top"><b>${c.name} — ${reg.name}</b><span>${String(Math.floor(localHour(c.reg))).padStart(2, '0')} h</span></div>` +
+      `<small>Demande dans la région : ${fmtN(pr.dem)} clients · capacité locale ${fmtN(pr.cap)}</small>` +
+      (open ? `<button data-dc="build" class="wide" ${S.money < dcPrice() ? 'disabled' : ''}>CONSTRUIRE UN DATACENTER — ${fmtN(dcPrice())} $</button>` : `<small class="warn">Débloqué au rang ${RANKS[c.rank].name}</small>`) + `</div>`;
+    else {
+      const cap = dcCap(d), load = pr.cap ? Math.min(1, pr.sv / pr.cap) : 0;
+      html = `<div class="goal contract"><div class="goal-top"><b>DATACENTER ${c.name.toUpperCase()}</b><span>${String(Math.floor(localHour(c.reg))).padStart(2, '0')} h</span></div>` +
+        (d.crisis ? `<small class="warn">CRISE : ${d.crisis.type.toUpperCase()} — capacité ×${WCFG.crisisMult[d.crisis.type]}${d.mgr ? ' (le manager s\'en occupe)' : staffN('tech') ? ' (les techniciens arrivent)' : ''}</small>` : '') +
+        `<small>${d.racks} baie(s) · ${fmtN(cap)} clients · charge régionale ${Math.round(load * 100)} %<br>Refroidissement niv. ${d.cool || 0}/${WCFG.coolMax} · ${d.mgr ? 'Manager en poste' : 'Pas de manager'} · entretien ${fmtN(d.racks * WCFG.rackUpkeep)} $/s</small>` +
+        `<div class="row2"><button data-dc="rack" ${S.money < rackPrice2() ? 'disabled' : ''}>+1 BAIE ${fmtN(rackPrice2())} $</button>` +
+        ((d.cool || 0) < WCFG.coolMax ? `<button data-dc="cool" ${S.money < coolPrice(d) ? 'disabled' : ''}>REFROID. ${fmtN(coolPrice(d))} $</button>` : '<button disabled>REFROID. MAX</button>') + `</div>` +
+        `<div class="row2">${d.mgr ? '<button disabled>MANAGER ✓</button>' : `<button data-dc="mgr" ${S.money < WCFG.mgrHire * (1 + rk) ? 'disabled' : ''}>MANAGER ${fmtN(WCFG.mgrHire * (1 + rk))} $</button>`}` +
+        (d.crisis ? `<button data-dc="fix" class="danger2">RÉSOUDRE ${fmtN(fixPrice())} $</button>` : '<span></span>') + `</div></div>`;
+    }
+    html += `<p class="opt">Touche une ville sur la carte. ${worldDCs().length} datacenter(s) · ${totalRacks()} baies · dépenses ${fmtN(totalRacks() * WCFG.rackUpkeep + salaries())} $/s</p>`;
+  } else if (wTab === 'staff') {
+    html = Object.entries(STAFF).map(([k, st]) => `<div class="upg"><div class="upg-txt"><b>${st.name}</b> <span class="lv">${staffN(k)}</span><small>${st.txt} · salaire ${fmtN(st.salary * rankPay())} $/s chacun</small></div>` +
+      `<div class="col2"><button data-hire="${k}" ${S.money < staffHire(k) ? 'disabled' : ''}>${fmtN(staffHire(k))} $</button>${staffN(k) ? `<button data-fire="${k}" class="ghost">RENVOYER</button>` : ''}</div></div>`).join('') +
+      `<p class="opt">Salaires en tout : ${fmtN(salaries())} $/s. Les managers s'embauchent dans chaque datacenter (onglet MONDE).</p>`;
+  } else if (wTab === 'mkt') {
+    html = CAMPAIGNS.map(cp => { const left = Math.max(0, (w.cds[cp.id] || 0) - S.t), cost = Math.round(Math.max(500, S.users * cp.cost)), lock = rk < cp.rank;
+      return `<div class="upg"><div class="upg-txt"><b>${cp.name}</b><small>+${Math.round(cp.gain * 100)} % de clients d'un coup (${fmtN(S.users * cp.gain)}) · relance ${fmtDur(cp.cd)}</small></div>` +
+        `<button data-camp="${cp.id}" ${lock || left > 0 || S.money < cost ? 'disabled' : ''}>${lock ? `🔒 ${RANKS[cp.rank].name}` : left > 0 ? fmtDur(left) : fmtN(cost) + ' $'}</button></div>`; }).join('') +
+      `<p class="opt">Attention : des clients en plus demandent de la capacité. Sans datacenters, ils repartent vite.</p>`;
+  } else {
+    html = RIVALS.map(rv => { const own = w.bought.includes(rv.id), lock = rk < rv.rank;
+      return `<div class="upg"><div class="upg-txt"><b>${rv.name}</b><small>${fmtN(rv.users)} clients récupérés d'un coup${rv.id === 'nimbus' ? ' · ton concurrent arrête de te voler des clients' : ''}</small></div>` +
+        `<button data-rival="${rv.id}" ${own || lock || S.money < rv.price ? 'disabled' : ''}>${own ? 'RACHETÉ ✓' : lock ? `🔒 ${RANKS[rv.rank].name}` : fmtN(rv.price) + ' $'}</button></div>`; }).join('');
+  }
+  html = T(html); const body = $('world-body'); if (body.dataset.html !== html) { body.innerHTML = html; body.dataset.html = html; }
+}
+const fixPrice = () => Math.round(Math.max(2000, incomePerHour() * 0.02));
+function openWorld() { worldOpen = true; $('world').classList.remove('hidden'); renderWorld(); }
+$('btn-world').addEventListener('click', openWorld);
+$('world-close').addEventListener('click', () => { worldOpen = false; $('world').classList.add('hidden'); });
+$('world-tabs').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { wTab = b.dataset.wtab; renderWorld(); } });
+$('world-map').addEventListener('pointerdown', e => {
+  const cv = $('world-map'), rc = cv.getBoundingClientRect(), mx = e.clientX - rc.left, my = e.clientY - rc.top;
+  let best = null, bd = 28;
+  for (const c of CITIES) { const [x, y] = mapXY(c.lon, c.lat, rc.width, rc.height), dd = Math.hypot(x - mx, y - my); if (dd < bd) { bd = dd; best = c; } }
+  if (best) { wSel = best.id; renderWorld(); sfx('tap'); }
+});
+$('world-body').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b || b.disabled) return;
+  const w = W(), d = worldDCs().find(o => o.city === wSel), rk = S.rank || 0;
+  if (b.dataset.dc === 'build' && !d && buy(dcPrice())) { w.dcs.push({ city: wSel, racks: 1, cool: 0, mgr: false, crisis: null }); S.banner = { txt: `DATACENTER OUVERT À ${cityOf(wSel).name.toUpperCase()} !`, life: 3.5 }; sfx('ipo'); celebrate('NOUVEAU DATACENTER', cityOf(wSel).name); }
+  if (b.dataset.dc === 'rack' && d && buy(rackPrice2())) d.racks++;
+  if (b.dataset.dc === 'cool' && d && (d.cool || 0) < WCFG.coolMax && buy(coolPrice(d))) d.cool = (d.cool || 0) + 1;
+  if (b.dataset.dc === 'mgr' && d && !d.mgr && buy(WCFG.mgrHire * (1 + rk))) d.mgr = true;
+  if (b.dataset.dc === 'fix' && d && d.crisis && buy(fixPrice())) { d.crisis = null; S.stats.crisesFixed = (S.stats.crisesFixed || 0) + 1; }
+  if (b.dataset.hire && buy(staffHire(b.dataset.hire))) w.staff[b.dataset.hire] = staffN(b.dataset.hire) + 1;
+  if (b.dataset.fire) w.staff[b.dataset.fire] = Math.max(0, staffN(b.dataset.fire) - 1);
+  if (b.dataset.camp) { const cp = CAMPAIGNS.find(x => x.id === b.dataset.camp), cost = Math.round(Math.max(500, S.users * cp.cost));
+    if (rk >= cp.rank && (w.cds[cp.id] || 0) <= S.t && buy(cost)) { const n = S.users * cp.gain; S.users += n; w.cds[cp.id] = S.t + cp.cd; S.banner = { txt: `${cp.name.toUpperCase()} : +${fmtN(n)} CLIENTS !`, life: 3 }; } }
+  if (b.dataset.rival) { const rv = RIVALS.find(x => x.id === b.dataset.rival);
+    if (!w.bought.includes(rv.id) && rk >= rv.rank && buy(rv.price)) { w.bought.push(rv.id); S.users += rv.users; if (rv.id === 'nimbus' && S.rival) S.rival.gone = true; S.banner = { txt: `RACHAT DE ${rv.name.toUpperCase()} : +${fmtN(rv.users)} CLIENTS`, life: 4 }; sfx('ipo'); celebrate('RACHAT', `${rv.name} · +${fmtN(rv.users)} clients`); } }
+  save(); renderWorld();
+});
 $('btn-menu').addEventListener('click', () => { $('menu-title').textContent = companyName().toUpperCase(); menuOpen = true; $('menu').classList.remove('hidden'); renderMenu(); });
 $('menu-close').addEventListener('click', () => { menuOpen = false; $('menu').classList.add('hidden'); });
 $('menu-tabs').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { menuTab = b.dataset.tab; renderMenu(); } });
 $('menu-body').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b || b.disabled) return;
   if (b.dataset.opt) { OPTS[b.dataset.opt] = !OPTS[b.dataset.opt]; saveOpts(); sfx('tap'); }
-  if (b.dataset.ipo) {
-    if (ipoArmed > Date.now()) {
-      const gain = sharesFor(S.stats.maxUsers);
-      (META.records = META.records || []).push({ company: companyName(), users: Math.round(S.stats.maxUsers), earned: Math.round(S.stats.earned), min: Math.round(S.t / 60), date: new Date().toLocaleDateString('fr-FR'), mode: S.challenge ? CHALLENGES[S.challenge].name : S.hard ? 'Difficile' : 'Normal' });
-      META.records = META.records.sort((a, b) => b.users - a.users).slice(0, 10);
-      META.shares += gain; META.points = (META.points || 0) + gain; META.ipos++; saveMeta();
-      try { localStorage.removeItem(SAVE_KEY); } catch {}
-      const th = S.thermal; newGame(); S.thermal = th; S.started = true; S.tuto = 99; floorCache = null; resize();
-      S.banner = { txt: `ENTRÉE EN BOURSE ! +${gain} ACTION(S) · ${META.shares} AU TOTAL`, life: 4 }; sfx('ipo'); celebrate(`ENTRÉE EN BOURSE`, `+${gain} action(s) · ${META.shares} au total`);
-      ipoArmed = 0; menuOpen = false; $('menu').classList.add('hidden'); save();
-    } else ipoArmed = Date.now() + 3000;
-  }
   if (b.dataset.room) expandRoom();
   if (b.dataset.loan && !S.loan) { const a = Math.max(1000, Math.round(incomePerHour() * 0.5 / 100) * 100); S.money += a; S.loan = { left: a * 1.2, perSec: a * 1.2 / 1800 }; S.banner = { txt: `PRÊT : +${fmtN(a)} $`, life: 2.5 }; }
   if (b.dataset.ins) S.insured = !S.insured;
   if (b.dataset.tarif) { const T2 = [0.8, 1, 1.25, 1.5]; S.tarif = T2[(T2.indexOf(S.tarif || 1) + 1) % T2.length]; }
   if (b.dataset.focus) { const ts = [null, ...REQ_KEYS.filter(typeUnlocked)]; S.focus = ts[(ts.indexOf(S.focus || null) + 1) % ts.length]; }
   if (b.dataset.res) { const x = RESEARCH.find(y => y.id === b.dataset.res); if (x && !hasRes(x.id) && (S.rd || 0) >= x.cost) { S.rd -= x.cost; (S.research = S.research || []).push(x.id); S.banner = { txt: `RECHERCHE : ${x.name.toUpperCase()}`, life: 2.5 }; sfx('goal'); } }
-  if (b.dataset.merge && META.ipos >= 3 && META.shares >= 20) {
-    if (mergeArmed > Date.now()) { META.merges = (META.merges || 0) + 1; META.shares = 0; saveMeta(); try { localStorage.removeItem(SAVE_KEY); } catch {}
-      const th = S.thermal; newGame(); S.thermal = th; S.started = true; S.tuto = 99; floorCache = null; resize();
-      S.banner = { txt: `FUSION ${META.merges} ! TOUS TES GAINS ×${(1 + 0.5 * META.merges).toFixed(1).replace('.', ',')} POUR TOUJOURS`, life: 4 }; sfx('goal'); mergeArmed = 0; menuOpen = false; $('menu').classList.add('hidden'); save();
-    } else mergeArmed = Date.now() + 3000;
-  }
   if (b.dataset.help) menuTab = 'help';
   if (b.dataset.back) menuTab = 'opt';
   if (b.dataset.maint) { let n = 0; S.servers.forEach((sv, i) => { if (sv && !sv.broken && (sv.wear || 0) >= 30 && repair(sv, i)) n++; }); if (n) { S.banner = { txt: `${n} SERVEUR(S) ENTRETENU(S)`, life: 2.5 }; save(); } }
@@ -2160,7 +2399,7 @@ $('menu-body').addEventListener('click', e => {
   }
   if (b.dataset.file === 'load') {
     const inp = document.createElement('input'); inp.type = 'file'; inp.accept = '.json,application/json';
-    inp.onchange = () => { const f = inp.files[0]; if (!f) return; f.text().then(txt => { try { const data = JSON.parse(txt); if (!data.s || !data.s.v) throw 0; importing = true; localStorage.setItem(SAVE_KEY, JSON.stringify(data.s)); if (data.m) localStorage.setItem('surchauffe-meta', JSON.stringify(data.m)); location.reload(); } catch { S.banner = { txt: 'FICHIER DE SAUVEGARDE INVALIDE', life: 2.5, bad: true }; } }); };
+    inp.onchange = () => { const f = inp.files[0]; if (!f) return; f.text().then(txt => { try { const data = JSON.parse(txt); if (!data.s || !data.s.v) throw 0; importing = true; localStorage.setItem(SAVE_KEY, JSON.stringify(data.s)); if (data.m) localStorage.setItem(META_KEY, JSON.stringify(data.m)); location.reload(); } catch { S.banner = { txt: 'FICHIER DE SAUVEGARDE INVALIDE', life: 2.5, bad: true }; } }); };
     inp.click();
   }
   if (b.dataset.skin) { OPTS.skin = b.dataset.skin; saveOpts(); }
@@ -2172,11 +2411,11 @@ $('menu-body').addEventListener('click', e => {
     if (!data || !data.s || !data.s.v) { S.banner = { txt: 'CODE INVALIDE', life: 2.5, bad: true }; importArmed = 0; }
     else if (importArmed > Date.now()) {
       importing = true;
-      try { localStorage.setItem(SAVE_KEY, JSON.stringify(data.s)); if (data.m) localStorage.setItem('surchauffe-meta', JSON.stringify(data.m)); } catch {}
+      try { localStorage.setItem(SAVE_KEY, JSON.stringify(data.s)); if (data.m) localStorage.setItem(META_KEY, JSON.stringify(data.m)); } catch {}
       location.reload();
     } else importArmed = Date.now() + 4000;
   }
-  if (b.dataset.perk) { const pk = PERKS.find(x => x.id === b.dataset.perk); if (pk && !hasPerk(pk.id) && META.points >= pk.cost) { META.points -= pk.cost; META.perks.push(pk.id); saveMeta(); S.banner = { txt: `BONUS DÉBLOQUÉ : ${pk.name.toUpperCase()} (prochaine partie)`, life: 3 }; sfx('goal'); } }
+  if (b.dataset.perk) { const pk = PERKS.find(x => x.id === b.dataset.perk); if (pk && !hasPerk(pk.id) && META.points >= pk.cost) { META.points -= pk.cost; META.perks.push(pk.id); saveMeta(); applyPerk(pk.id); floorCache = null; resize(); S.banner = { txt: `BONUS DÉBLOQUÉ : ${pk.name.toUpperCase()}`, life: 3 }; sfx('goal'); } }
   if (b.dataset.rename) { const v = $('opt-name').value.trim(); if (v) { META.company = v.slice(0, 24); saveMeta(); $('menu-title').textContent = companyName().toUpperCase(); S.banner = { txt: `NOUVEAU NOM : ${companyName().toUpperCase()}`, life: 2.5 }; } }
   if (b.dataset.k) {
     const [act, id] = b.dataset.k.split(':'), K = contracts().find(x => x.id === id);
@@ -2245,8 +2484,8 @@ const TIPS = [
   { id: 'throttle', when: () => S.stats.crashes >= 3 && !lvl('throttle'), txt: 'Ça surchauffe souvent : l\'amélioration « Bridage thermique » évite les plantages.' },
   { id: 'solar',   when: () => S.solars.length > 0,                       txt: 'Panneau solaire : en PRIORITÉ SOLAIRE, ton courant gratuit passe avant le réseau et ta facture baisse.' },
   { id: 'export',  when: () => S.t > 1800,                                txt: 'Tu peux continuer ta partie sur un autre appareil : Menu → ⚙ → EXPORTER, puis IMPORTER là-bas.' },
-  { id: 'dc',      when: () => S.expanded,                                txt: 'En haut à droite, tu pourras construire un DATACENTER qui prend le trafic quand le load balancer déborde.' },
-  { id: 'shop',    when: () => META.points > 0,                           txt: 'Tu as des points de bourse : dépense-les dans la Boutique d\'actions (Menu → Objectifs).' },
+  { id: 'world',   when: () => (S.rank || 0) >= 1,                        txt: 'Rang Startup ! Le bouton globe (à côté du menu) ouvre ta SOCIÉTÉ : construis des datacenters dans le monde pour accueillir des milliers de clients.' },
+  { id: 'shop',    when: () => META.points > 0,                           txt: 'Tu as des points de boutique : dépense-les dans la Boutique de bonus (Menu → Objectifs).' },
 ];
 function checkTips() {
   if (catchup || S.tip || S.tuto == null || S.tuto < TUTO.length) return;
@@ -2276,13 +2515,13 @@ function drawTutoTarget() {
 $('tuto-skip').addEventListener('click', () => { if (S.tip) { S.tip = null; save(); return; } S.tuto = TUTO.length; $('tuto-skip').textContent = 'OK'; save(); });
 
 // ---------- Sauvegarde + temps hors ligne ----------
-const SAVE_KEY = 'surchauffe-infini';
+const SAVE_KEY = 'surchauffe-v2';
 function serialize() {
   return {
     v: 1, savedAt: Date.now(), t: S.t, money: S.money, users: S.users, rep: S.rep, mode: S.mode, upg: S.upg,
     processed: S.processed, lost: S.lost, stats: S.stats, nextEvent: S.nextEvent, firewall: S.firewall,
     viral: S.viral, heatwave: S.heatwave, expanded: S.expanded, goalsDone: S.goalsDone, contracts: contracts(), investor: S.investor || null, nextInvestor: S.nextInvestor || 0, rival: S.rival || null, nextContract: S.nextContract, hist: S.hist, tuto: S.tuto,
-    servers: S.servers.map(sv => sv && { off: sv.off, processed: sv.processed, crashed: sv.crashed, level: sv.level || 1, kind: sv.kind || 'std', earned: Math.round(sv.earned || 0), refurb: !!sv.refurb, liquid: !!sv.liquid, wear: Math.round((sv.wear || 0) * 100) / 100, broken: !!sv.broken, brokenFor: sv.brokenFor || 0 }), wearSeen: !!S.wearSeen, dbHint: !!S.dbHint, aiHint: !!S.aiHint, daily: S.daily || null, seed: S.seed, rngState: S.rngState, hard: !!S.hard, challenge: S.challenge || null, challengeDone: !!S.challengeDone, plan: S.plan || null, journal: (S.journal || []).slice(-80), rd: S.rd || 0, rdAcc: S.rdAcc || 0, research: S.research || [], loan: S.loan || null, insured: !!S.insured, tarif: S.tarif || 1, focus: S.focus || null, endless: S.endless || null, endlessN: S.endlessN || 0, weekly: S.weekly || null, lb2Type: S.lb2Type || null, tipsSeen: S.tipsSeen || [], dc: S.dc ? { racks: S.dc.racks, served: S.dc.served || 0, regions: S.dc.regions || 0 } : null, lastCrash: S.lastCrash || 0, lastTrip: S.lastTrip || 0, typesSeen: S.typesSeen || [],
+    servers: S.servers.map(sv => sv && { off: sv.off, processed: sv.processed, crashed: sv.crashed, level: sv.level || 1, kind: sv.kind || 'std', earned: Math.round(sv.earned || 0), refurb: !!sv.refurb, liquid: !!sv.liquid, wear: Math.round((sv.wear || 0) * 100) / 100, broken: !!sv.broken, brokenFor: sv.brokenFor || 0 }), wearSeen: !!S.wearSeen, dbHint: !!S.dbHint, aiHint: !!S.aiHint, daily: S.daily || null, world: S.world ? { ...S.world, last: {} } : null, rank: S.rank || 0, seed: S.seed, rngState: S.rngState, hard: !!S.hard, challenge: S.challenge || null, challengeDone: !!S.challengeDone, plan: S.plan || null, journal: (S.journal || []).slice(-80), rd: S.rd || 0, rdAcc: S.rdAcc || 0, research: S.research || [], loan: S.loan || null, insured: !!S.insured, tarif: S.tarif || 1, focus: S.focus || null, endless: S.endless || null, endlessN: S.endlessN || 0, weekly: S.weekly || null, lb2Type: S.lb2Type || null, tipsSeen: S.tipsSeen || [], dc: S.dc ? { racks: S.dc.racks, served: S.dc.served || 0, regions: S.dc.regions || 0 } : null, lastCrash: S.lastCrash || 0, lastTrip: S.lastTrip || 0, typesSeen: S.typesSeen || [],
     fans: S.fans.map(f => ({ c: f.c, r: f.r, speed: f.speed, manual: !!f.manual, filter: !!f.filter, blocked: !!f.blocked, paid: f.paid })),
     upses: S.upses.map(u => ({ c: u.c, r: u.r, charge: u.charge, paid: u.paid })),
     acs: S.acs.map(a => ({ c: a.c, r: a.r, on: a.on, paid: a.paid })), solars: S.solars.map(o => ({ c: o.c, r: o.r, paid: o.paid })), caches: S.caches.map(o => ({ c: o.c, r: o.r, paid: o.paid })), gear: (S.gear || []).map(g => ({ kind: g.kind, c: g.c, r: g.r, paid: g.paid, fuel: g.fuel })),
@@ -2298,7 +2537,7 @@ function load() {
   newGame();
   Object.assign(S, { t: d.t, money: d.money, users: d.users, rep: d.rep, mode: d.mode, upg: d.upg || {}, processed: d.processed, lost: d.lost,
     stats: { ...S.stats, ...d.stats }, nextEvent: d.nextEvent, firewall: d.firewall, viral: d.viral || 0, heatwave: d.heatwave || 0,
-    expanded: !!d.expanded, goalsDone: d.goalsDone || [], contracts: d.contracts || (d.contract ? [{ id: 'old', trait: 'patient', penalty: 0, ...d.contract }] : []), investor: d.investor || null, nextInvestor: d.nextInvestor || 0, rival: d.rival || null, nextContract: d.nextContract || CONTRACT.first, hist: d.hist || [], tuto: d.tuto == null ? 99 : d.tuto, typesSeen: d.typesSeen || [], wearSeen: !!d.wearSeen, dbHint: !!d.dbHint, aiHint: !!d.aiHint, daily: d.daily || null, seed: d.seed || '0', rngState: d.rngState || seedOf(d.seed || '0'), hard: !!d.hard, challenge: d.challenge || null, challengeDone: !!d.challengeDone, plan: d.plan || null, journal: d.journal || [], rd: d.rd || 0, rdAcc: d.rdAcc || 0, research: d.research || [], loan: d.loan || null, insured: !!d.insured, tarif: d.tarif || 1, focus: d.focus || null, endless: d.endless || null, endlessN: d.endlessN || 0, weekly: d.weekly || null, lb2Type: d.lb2Type || null, tipsSeen: d.tipsSeen || [], dc: d.dc ? { racks: d.dc.racks, served: d.dc.served || 0, regions: d.dc.regions || 0, tokens: 0 } : null, lastCrash: d.lastCrash || 0, lastTrip: d.lastTrip || 0 });
+    expanded: !!d.expanded, goalsDone: d.goalsDone || [], contracts: d.contracts || (d.contract ? [{ id: 'old', trait: 'patient', penalty: 0, ...d.contract }] : []), investor: d.investor || null, nextInvestor: d.nextInvestor || 0, rival: d.rival || null, nextContract: d.nextContract || CONTRACT.first, hist: d.hist || [], tuto: d.tuto == null ? 99 : d.tuto, typesSeen: d.typesSeen || [], wearSeen: !!d.wearSeen, dbHint: !!d.dbHint, aiHint: !!d.aiHint, daily: d.daily || null, world: d.world || null, rank: d.rank || 0, seed: d.seed || '0', rngState: d.rngState || seedOf(d.seed || '0'), hard: !!d.hard, challenge: d.challenge || null, challengeDone: !!d.challengeDone, plan: d.plan || null, journal: d.journal || [], rd: d.rd || 0, rdAcc: d.rdAcc || 0, research: d.research || [], loan: d.loan || null, insured: !!d.insured, tarif: d.tarif || 1, focus: d.focus || null, endless: d.endless || null, endlessN: d.endlessN || 0, weekly: d.weekly || null, lb2Type: d.lb2Type || null, tipsSeen: d.tipsSeen || [], dc: d.dc ? { racks: d.dc.racks, served: d.dc.served || 0, regions: d.dc.regions || 0, tokens: 0 } : null, lastCrash: d.lastCrash || 0, lastTrip: d.lastTrip || 0 });
   S.servers = d.servers.map(x => x && Object.assign(newServer(), x));
   while (S.servers.length < SLOTS.length) S.servers.push(null);
   S.fans = d.fans.map(f => ({ kind: 'fan', angle: 0, ...f }));
@@ -2328,7 +2567,7 @@ function startCatchup(seconds) {
 }
 const OFFLINE_STATS = ['earned', 'bills', 'crashes', 'trips', 'ddosBlocked', 'ddosTotal', 'repairs', 'breakdowns', 'cacheHits', 'throttles', 'contractsDone', 'contractsFailed'];
 function offlineSnap() {
-  const v = { money: S.money, processed: S.processed, lost: S.lost, dcServed: S.dc ? S.dc.served || 0 : 0 };
+  const v = { money: S.money, processed: S.processed, lost: S.lost, users: S.users, dcServed: S.dc ? S.dc.served || 0 : 0 };
   for (const k of OFFLINE_STATS) v[k] = S.stats[k] || 0;
   return { v };
 }
@@ -2356,7 +2595,9 @@ function catchupChunk() {
     const now = offlineSnap(), span = C2.done - SIM / 2, extra = C2.total - C2.done, f = extra / span;
     for (const k in now.v) {
       const inc = (now.v[k] - C2.snap.v[k]) * f;
-      if (k === 'money') S.money += inc; else if (k === 'processed') S.processed += inc; else if (k === 'lost') S.lost += inc;
+      if (k === 'users') { const capC = roomClients() + worldFlow().cap, inc2 = Math.max(-0.1 * S.users, (W().net || 0) * extra);   // croissance du modèle (réputation, capacité), sans le bruit des 10 min mesurées
+        S.users = Math.max(CFG.users.min, inc2 > 0 ? Math.min(S.users + inc2, Math.max(S.users, capC * 1.05)) : S.users + inc2); }
+      else if (k === 'money') S.money += inc; else if (k === 'processed') S.processed += inc; else if (k === 'lost') S.lost += inc;
       else if (k === 'dcServed') { if (S.dc) S.dc.served = (S.dc.served || 0) + inc; } else S.stats[k] = (S.stats[k] || 0) + inc;
     }
     for (const k of ['processed', 'lost']) S[k] = Math.round(S[k]);
@@ -2428,6 +2669,8 @@ new ResizeObserver(resize).observe(document.getElementById('stage'));
 resize();
 const savedAt = load();
 if (savedAt) { S.running = true; startCatchup((Date.now() - savedAt) / 1000); }
-else { newGame(); S.running = false; $('overlay').classList.remove('hidden'); if (!META.company) { $('ov-name').hidden = false; $('ov-btn').textContent = 'CRÉER MON ENTREPRISE'; } }
+else { newGame(); S.running = false; $('overlay').classList.remove('hidden');
+  if (OLD_SAVE) { $('ov-title').textContent = 'GROSSE MISE À JOUR'; $('ov-text').textContent = 'SURCHAUFFE devient « Empire du cloud » !\n\nPars d\'un garage et deviens un géant mondial : rangs d\'entreprise, datacenters sur la carte du monde, employés, campagnes marketing, rachats de concurrents… jusqu\'à des millions de clients.\n\nTout le monde repart de zéro avec cette version.'; }
+  if (!META.company) { $('ov-name').hidden = false; $('ov-btn').textContent = 'CRÉER MON ENTREPRISE'; } }
 S.thermal = false;
 requestAnimationFrame(loop);

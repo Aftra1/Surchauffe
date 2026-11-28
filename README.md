@@ -11,6 +11,7 @@ Jeu mobile (site web installable) : tu es l'admin de nuit d'une salle serveur. F
 Settings → Pages → Source : *Deploy from a branch* → `main` / `(root)` → Save.
 
 ## Avancement
+- [x] **Grosse mise à jour « Empire du cloud »** (tout le monde repart de zéro) — rangs Garage → Empire mondial, valorisation, écran Société (bouton globe) : datacenters sur la carte du monde (10 villes, 5 régions, heures de pointe décalées, baies, refroidissement, managers, crises), employés, campagnes marketing, rachats de concurrents ; plus de bourse (boutique de bonus par rang) ; 1 million de clients en ~2 jours de jeu
 - [x] Mode infini : progression continue, clients, améliorations (menu), événements au hasard, sauvegarde auto, usine qui tourne hors ligne
 - [x] Étape 1 — prototype : grille, arrivée Internet, un serveur, requêtes web
 - [x] Étape 2 — load balancer, plusieurs serveurs, files

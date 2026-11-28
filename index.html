@@ -10,13 +10,13 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon-192.png">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
-<link rel="stylesheet" href="style.css?v=52">
+<link rel="stylesheet" href="style.css?v=53">
 </head>
 <body>
   <header id="hud">
     <div class="stat"><span class="lbl">HEURE · <b id="hud-phase">JOUR 1</b></span><span id="hud-time">08:00</span></div>
     <div class="stat"><span class="lbl">CLIENTS · <b id="hud-sat">100 %</b></span><span id="hud-rep">25</span></div>
-    <div class="stat"><span class="lbl">ARGENT</span><span id="hud-money">0 $</span></div>
+    <div class="stat"><span class="lbl">ARGENT · <b id="hud-val">GARAGE</b></span><span id="hud-money">0 $</span></div>
   </header>
   <div id="gauges">
     <div class="gauge-list">
@@ -27,6 +27,7 @@
     <div class="side-btns">
       <button id="btn-menu" aria-label="Menu"><img src="assets/sprites/menu.svg" alt=""></button>
       <button id="btn-thermal" aria-label="Vue thermique"><img src="assets/sprites/thermique.svg" alt=""></button>
+      <button id="btn-world" aria-label="Société" hidden><img src="assets/sprites/monde.svg" alt=""></button>
     </div>
   </div>
   <main id="stage"><canvas id="game"></canvas><button id="undo" hidden></button><div id="hovertip" hidden></div><div id="tuto" hidden><span id="tuto-txt"></span><button id="tuto-skip">PASSER</button></div></main>
@@ -36,10 +37,10 @@
     <div class="panel">
       <h1 id="ov-title">SURCHAUFFE</h1>
       <div id="ov-stars" hidden></div>
-      <p id="ov-text">Tu montes ton petit hébergeur à partir de rien.
+      <p id="ov-text">Tu démarres dans un garage avec un seul serveur.
 Sers bien les requêtes : tes clients en parlent et d'autres arrivent.
-Achète du matériel, débloque des améliorations dans le menu,
-et garde tout au frais et alimenté.
+Grandis jusqu'au rang de géant mondial du cloud,
+avec des datacenters partout sur la planète.
 
 Le jeu se sauvegarde tout seul, et ton usine continue de tourner quand il est fermé.</p>
       <div id="ov-prog" hidden><div id="ov-prog-bar"></div></div>
@@ -56,6 +57,15 @@ Le jeu se sauvegarde tout seul, et ton usine continue de tourner quand il est fe
     </div>
   </div>
 
+  <div id="world" class="hidden">
+    <div class="menu-panel world-panel">
+      <div class="menu-head"><h2 id="world-title">SOCIÉTÉ</h2><button id="world-close" aria-label="Fermer">✕</button></div>
+      <div id="world-tabs"><button data-wtab="map" class="on">MONDE</button><button data-wtab="staff">ÉQUIPE</button><button data-wtab="mkt">MARKETING</button><button data-wtab="buy">RACHATS</button></div>
+      <div id="world-sum"></div>
+      <canvas id="world-map"></canvas>
+      <div id="world-body"></div>
+    </div>
+  </div>
   <div id="menu" class="hidden">
     <div class="menu-panel">
       <div class="menu-head"><h2 id="menu-title">MENU</h2><button id="menu-close" aria-label="Fermer">✕</button></div>
@@ -64,7 +74,7 @@ Le jeu se sauvegarde tout seul, et ton usine continue de tourner quand il est fe
     </div>
   </div>
 
-  <script src="game.js?v=52"></script>
+  <script src="game.js?v=53"></script>
   <script>
     if ('serviceWorker' in navigator) {
       // Quand une nouvelle version du jeu est installée, on recharge une fois pour l'utiliser en entier
