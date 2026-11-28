@@ -41,6 +41,7 @@ const CFG = {
     ups: { price: 150, capacity: 20000, recharge: 250 }, // onduleur : réserve en joules, recharge en W
   },
   sellRatio: 0.5,
+  dc: { price: 300000, rackPrice: 60000, rackGrowth: 1.7, rackRate: 8, maxRacks: 10, margin: 0.7, overflow: 0.5 }, // datacenter : 1 baie incluse, 8 req/s par baie, 70 % du gain (loyer)
   // Événements au hasard : un toutes les 80 à 160 s, parmi ceux débloqués (selon le nombre d'utilisateurs)
   events: {
     first: 150, every: [80, 160],
@@ -108,6 +109,7 @@ const ACH = [
   { id: 'day30',   name: 'Un mois sans fermer',  txt: 'Atteindre le jour 30',                     ok: () => dayNumber() >= 30 },
   { id: 'm1',      name: 'Millionnaire',         txt: 'Gagner 1 000 000 $ au total',              ok: () => S.stats.earned >= 1e6 },
   { id: 'u10k',    name: 'Géant du web',         txt: 'Atteindre 10 000 clients',                 ok: () => S.users >= 1e4 },
+  { id: 'dc',      name: 'Multi-site',          txt: 'Construire un datacenter',                 ok: () => !!S.dc },
   { id: 'ipo',     name: 'Coté en bourse',       txt: 'Entrer en bourse une première fois',       ok: () => META.ipos >= 1 },
   { id: 'sh10',    name: 'Actionnaire',          txt: 'Posséder 10 actions',                      ok: () => META.shares >= 10 },
 ];
@@ -334,7 +336,11 @@ const lb = { c: 2, r: 3, w: 2 };
 const SLOTS = [1, 2, 3, 4].map(c => ({ c, r: 7 })).concat([1, 2, 3, 4].map(c => ({ c, r: 10 })));
 const ROWS = () => (S && S.expanded ? CFG.rows : 9);
 const panel = { c: 0, r: 0, w: 2 };
-const firewall = { c: 2, r: 2, w: 2 }; // posé sur le câble Internet, juste au-dessus du load balancer
+const firewall = { c: 2, r: 2, w: 2 };
+// Datacenter distant (fin de partie) : en haut à droite, il récupère le trafic qui déborde du load balancer
+const dcSite = { c: 4, r: 0, w: 2 };
+const dcRate = () => (S.dc ? S.dc.racks * CFG.dc.rackRate : 0);
+const rackPrice = () => Math.round(CFG.dc.rackPrice * Math.pow(CFG.dc.rackGrowth, S.dc ? S.dc.racks - 1 : 0)); // posé sur le câble Internet, juste au-dessus du load balancer
 
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
@@ -512,6 +518,7 @@ function isReserved(c, r) {
   if (r === internet.r && c >= internet.c && c < internet.c + internet.w) return true;
   if (r === lb.r && c >= lb.c && c < lb.c + lb.w) return true;
   if (r === panel.r && c >= panel.c && c < panel.c + panel.w) return true;
+  if ((S.expanded || S.dc) && r === dcSite.r && c >= dcSite.c && c < dcSite.c + dcSite.w) return true;
   if (SLOTS.some(sl => sl.c === c && sl.r === r)) return true;
   return false;
 }
@@ -687,8 +694,11 @@ function step(dt) {
   for (const q of S.inbound) { q.d += CFG.travelSpeed * dt; q.age += dt; }
   for (const q of S.inbound.filter(q => q.d >= LEN_IN)) {
     if (q.type === 'web' && S.caches.length && Math.random() < Math.min(CFG.cache.max, CFG.cache.hit * S.caches.length)) { serveFromCache(q); continue; }
+    // débordement : quand le load balancer est à moitié plein, le datacenter prend la requête s'il a de la place
+    if (S.dc && S.lbBuffer.length >= lbBufferN() * CFG.dc.overflow && S.dc.tokens >= 1) { S.dc.tokens--; serveFromDC(q); continue; }
     if (S.lbBuffer.length < lbBufferN()) S.lbBuffer.push(q); else loseRequest(lb.c + 1, lb.r);
   }
+  if (S.dc) S.dc.tokens = Math.min(dcRate() * Math.max(dt, 0.25), S.dc.tokens + dcRate() * dt);
   S.inbound = S.inbound.filter(q => q.d < LEN_IN);
 
   // 3. Load balancer : vieillissement, expiration, envoi
@@ -793,6 +803,11 @@ function step(dt) {
   }
 }
 
+function serveFromDC(q) {
+  const g = gainPerReq() * REQ[q.type || 'web'].gain * CFG.dc.margin; S.money += g; S.stats.earned += g; S.processed++; S.processedWindow.push(S.t);
+  S.dc.served = (S.dc.served || 0) + 1; S.dc.flash = 0.3;
+  S.users += CFG.users.gainFast * Math.pow(1.15, lvl('marketing')) * shareUsers(); S.rep += (100 - S.rep) * 0.005;
+}
 function serveFromCache(q) {                     // le cache répond tout de suite, sans serveur
   const g = gainPerReq() * 1.5; S.money += g; S.stats.earned += g; S.processed++; S.processedWindow.push(S.t);
   S.stats.cacheHits = (S.stats.cacheHits || 0) + 1;
@@ -974,6 +989,24 @@ function draw(dt) {
     label(`${CFG.firewall.price} $`, X(firewall.c) + k(94), Y(firewall.r) + k(39), ok ? C.green : C.edge, k(9));
   }
   if (S.selected === 'firewall') selectRing(firewall.c, firewall.r, 2, 1);
+  // Datacenter (ou son emplacement une fois la salle agrandie)
+  if (S.dc || S.expanded) {
+    const x0 = X(dcSite.c) + k(4), y0 = Y(dcSite.r) + k(4), w = k(120), h = k(56);
+    ctx.save(); ctx.setLineDash(S.dc ? [] : [k(5), k(4)]);
+    ctx.fillStyle = S.dc ? '#0E1530' : 'rgba(8,13,28,.7)'; ctx.strokeStyle = S.dc ? C.violet : C.edge; ctx.lineWidth = 1.5;
+    if (S.dc && S.dc.flash > 0) { ctx.shadowColor = C.violet; ctx.shadowBlur = k(12); }
+    ctx.beginPath(); ctx.roundRect(x0, y0, w, h, k(8)); ctx.fill(); ctx.stroke(); ctx.restore();
+    if (S.dc) {
+      if (S.dc.flash > 0) S.dc.flash -= 1 / 60;
+      for (let i = 0; i < CFG.dc.maxRacks; i++) rr(x0 + k(8 + i * 10.5), y0 + k(34), k(8), k(14), k(1.5), i < S.dc.racks ? (S.dc.flash > 0 && i % 2 ? C.cyan : C.violet) : '#1B2648', i < S.dc.racks && S.dc.flash > 0);
+      label('DATACENTER', x0 + w / 2, y0 + k(13), C.violet, k(9));
+      label(`${dcRate()} req/s`, x0 + w / 2, y0 + k(25), '#9FB6DA', k(8), 1, false);
+    } else {
+      label('DATACENTER', x0 + w / 2, y0 + k(20), C.edge, k(9));
+      label(`${fmtN(CFG.dc.price)} $`, x0 + w / 2, y0 + k(36), S.money >= CFG.dc.price ? C.green : C.edge, k(9));
+    }
+    if (S.selected === 'dc') selectRing(dcSite.c, dcSite.r, 2, 1);
+  }
 
   // Ventilateurs (+ zone de refroidissement si sélectionné)
   for (const f of S.fans) {
@@ -1200,6 +1233,16 @@ function infoFor(sel) {
       disabled: S.money < subPrice(), run: () => { if (buy(subPrice())) { P.upgrades++; P.cap += CFG.power.upgrade; save(); } } });
     return [`TABLEAU — ${state}\n${fmtW(P.demand)} / ${fmtW(supply)}\nAbonnement ${P.upgrades}/${CFG.power.maxUpgrades}`, acts];
   }
+  if (sel === 'dc') {
+    if (!S.dc) {
+      const blocked = occupied(dcSite.c, dcSite.r) || occupied(dcSite.c + 1, dcSite.r);
+      return [`DATACENTER — à construire\nUn 2e site qui prend le trafic\nquand ton load balancer déborde.${blocked ? '\nLibère les 2 cases d\'abord !' : ''}`,
+        [{ label: 'CONSTRUIRE', sub: `${fmtN(CFG.dc.price)} $`, disabled: blocked || S.money < CFG.dc.price, run: () => { if (!blocked && buy(CFG.dc.price)) { S.dc = { racks: 1, tokens: 0, served: 0 }; S.banner = { txt: 'DATACENTER EN LIGNE : IL PREND LE TRAFIC EN TROP', life: 3.5 }; sfx('goal'); save(); } } }]];
+    }
+    const D = S.dc;
+    return [`DATACENTER — ${D.racks}/${CFG.dc.maxRacks} baies · ${dcRate()} req/s\nPrend le trafic quand le load balancer\nest à moitié plein · servies : ${fmtN(D.served || 0)}`,
+      D.racks < CFG.dc.maxRacks ? [{ label: '+1 BAIE', sub: `${fmtN(rackPrice())} $`, disabled: S.money < rackPrice(), run: () => { if (buy(rackPrice())) { D.racks++; save(); } } }] : []];
+  }
   if (sel === 'firewall') {
     const F = CFG.firewall, lv = S.firewall;
     if (!lv) return [`PARE-FEU — pas installé\nSans lui, chaque attaque DDoS\nfait perdre des requêtes.`,
@@ -1308,6 +1351,7 @@ canvas.addEventListener('pointerdown', e => {
   if (c < 0 || r < 0 || c >= CFG.cols || r >= ROWS()) { S.selected = null; return; }
   if (r === panel.r && c >= panel.c && c < panel.c + panel.w) { S.selected = 'panel'; return; }
   if (r === firewall.r && c >= firewall.c && c < firewall.c + firewall.w) { S.selected = 'firewall'; return; }
+  if ((S.expanded || S.dc) && r === dcSite.r && c >= dcSite.c && c < dcSite.c + dcSite.w && !occupied(c, r)) { S.selected = 'dc'; return; }
   if (r === lb.r && c >= lb.c && c < lb.c + lb.w) {
     if (S.selected === 'lb') S.mode = (S.mode + 1) % MODES.length;
     S.selected = 'lb'; return;
@@ -1546,7 +1590,7 @@ function serialize() {
     v: 1, savedAt: Date.now(), t: S.t, money: S.money, users: S.users, rep: S.rep, mode: S.mode, upg: S.upg,
     processed: S.processed, lost: S.lost, stats: S.stats, nextEvent: S.nextEvent, firewall: S.firewall,
     viral: S.viral, heatwave: S.heatwave, expanded: S.expanded, goalsDone: S.goalsDone, contract: S.contract, nextContract: S.nextContract, hist: S.hist, tuto: S.tuto,
-    servers: S.servers.map(sv => sv && { off: sv.off, processed: sv.processed, crashed: sv.crashed, level: sv.level || 1, kind: sv.kind || 'std', wear: Math.round((sv.wear || 0) * 100) / 100, broken: !!sv.broken, brokenFor: sv.brokenFor || 0 }), wearSeen: !!S.wearSeen, dbHint: !!S.dbHint, daily: S.daily || null, lastCrash: S.lastCrash || 0, lastTrip: S.lastTrip || 0, typesSeen: S.typesSeen || [],
+    servers: S.servers.map(sv => sv && { off: sv.off, processed: sv.processed, crashed: sv.crashed, level: sv.level || 1, kind: sv.kind || 'std', wear: Math.round((sv.wear || 0) * 100) / 100, broken: !!sv.broken, brokenFor: sv.brokenFor || 0 }), wearSeen: !!S.wearSeen, dbHint: !!S.dbHint, daily: S.daily || null, dc: S.dc ? { racks: S.dc.racks, served: S.dc.served || 0 } : null, lastCrash: S.lastCrash || 0, lastTrip: S.lastTrip || 0, typesSeen: S.typesSeen || [],
     fans: S.fans.map(f => ({ c: f.c, r: f.r, speed: f.speed, filter: !!f.filter, blocked: !!f.blocked, paid: f.paid })),
     upses: S.upses.map(u => ({ c: u.c, r: u.r, charge: u.charge, paid: u.paid })),
     acs: S.acs.map(a => ({ c: a.c, r: a.r, on: a.on, paid: a.paid })), solars: S.solars.map(o => ({ c: o.c, r: o.r, paid: o.paid })), caches: S.caches.map(o => ({ c: o.c, r: o.r, paid: o.paid })),
@@ -1561,7 +1605,7 @@ function load() {
   newGame();
   Object.assign(S, { t: d.t, money: d.money, users: d.users, rep: d.rep, mode: d.mode, upg: d.upg || {}, processed: d.processed, lost: d.lost,
     stats: { ...S.stats, ...d.stats }, nextEvent: d.nextEvent, firewall: d.firewall, viral: d.viral || 0, heatwave: d.heatwave || 0,
-    expanded: !!d.expanded, goalsDone: d.goalsDone || [], contract: d.contract || null, nextContract: d.nextContract || CONTRACT.first, hist: d.hist || [], tuto: d.tuto == null ? 99 : d.tuto, typesSeen: d.typesSeen || [], wearSeen: !!d.wearSeen, dbHint: !!d.dbHint, daily: d.daily || null, lastCrash: d.lastCrash || 0, lastTrip: d.lastTrip || 0 });
+    expanded: !!d.expanded, goalsDone: d.goalsDone || [], contract: d.contract || null, nextContract: d.nextContract || CONTRACT.first, hist: d.hist || [], tuto: d.tuto == null ? 99 : d.tuto, typesSeen: d.typesSeen || [], wearSeen: !!d.wearSeen, dbHint: !!d.dbHint, daily: d.daily || null, dc: d.dc ? { racks: d.dc.racks, served: d.dc.served || 0, tokens: 0 } : null, lastCrash: d.lastCrash || 0, lastTrip: d.lastTrip || 0 });
   S.servers = d.servers.map(x => x && Object.assign(newServer(), x));
   while (S.servers.length < SLOTS.length) S.servers.push(null);
   S.fans = d.fans.map(f => ({ kind: 'fan', angle: 0, ...f }));
