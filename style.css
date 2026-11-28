@@ -260,8 +260,8 @@ table.ranks th { text-align: left; color: var(--text-dim); font-weight: 600; pad
 table.ranks td { padding: 5px 3px; border-top: 1px solid #1B2648; } table.ranks td small { display: block; color: var(--text-dim); font-size: 9.5px; }
 
 /* Écran Société */
-#world-tabs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 8px; }
-#world-tabs button { font: inherit; font-size: 10px; font-weight: 800; letter-spacing: .5px; color: var(--text-dim); background: var(--bay-empty); border: 1px solid #1B2648; border-radius: 8px; padding: 9px 4px; }
+#world-tabs { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; margin-bottom: 8px; }
+#world-tabs button { font: inherit; font-size: 9px; font-weight: 800; letter-spacing: .2px; color: var(--text-dim); background: var(--bay-empty); border: 1px solid #1B2648; border-radius: 8px; padding: 9px 2px; }
 #world-tabs button.on { color: var(--room-bg); background: var(--accent-violet); border-color: var(--accent-violet); }
 #world-sum { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 8px; }
 #world-sum div { background: var(--chassis-base); border: 1px solid #24335C; border-radius: 8px; padding: 6px; text-align: center; }
@@ -277,3 +277,11 @@ table.ranks td { padding: 5px 3px; border-top: 1px solid #1B2648; } table.ranks 
 .world-panel { max-height: 92%; }
 #world-body button.wide { font: inherit; font-size: 11.5px; font-weight: 800; letter-spacing: .5px; color: var(--room-bg); background: var(--accent-cyan); border: 0; border-radius: 8px; padding: 10px; width: 100%; margin-top: 8px; }
 #world-body button.wide:disabled { opacity: .4; }
+#nextbar { font-size: 10px; line-height: 14px; min-height: 14px; color: #9FB6DA; text-align: center; letter-spacing: .3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin: -4px 0; zoom: var(--ui, 1); }
+#nextbar b { color: var(--accent-amber); font-weight: 700; }
+#world-body svg.curve { width: 100%; height: 44px; display: block; margin: 6px 0 2px; }
+#world-body table.dclist { width: 100%; border-collapse: collapse; font-size: 11px; margin-top: 8px; }
+#world-body table.dclist th { color: #5D6F99; font-weight: 600; text-align: left; padding: 4px; border-bottom: 1px solid #1B2648; }
+#world-body table.dclist td { padding: 6px 4px; border-bottom: 1px solid #141C36; }
+#world-body table.dclist tr[data-city] { cursor: pointer; }
+#world-body .row2 button.ghost { background: transparent; color: var(--text); box-shadow: inset 0 0 0 1px #3B5088; }

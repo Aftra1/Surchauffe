@@ -11,7 +11,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon-192.png">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
-<link rel="stylesheet" href="style.css?v=55">
+<link rel="stylesheet" href="style.css?v=56">
 </head>
 <body>
   <header id="hud">
@@ -31,6 +31,7 @@
       <button id="btn-world" aria-label="Société" hidden><img src="assets/sprites/monde.svg" alt=""></button>
     </div>
   </div>
+  <div id="nextbar"></div>
   <main id="stage"><canvas id="game"></canvas><button id="undo" hidden></button><div id="hovertip" hidden></div><div id="tuto" hidden><span id="tuto-txt"></span><button id="tuto-skip">PASSER</button></div></main>
   <footer id="info"><div id="info-text"></div><div id="info-actions"></div></footer>
 
@@ -61,7 +62,7 @@ Le jeu se sauvegarde tout seul, et ton usine continue de tourner quand il est fe
   <div id="world" class="hidden">
     <div class="menu-panel world-panel">
       <div class="menu-head"><h2 id="world-title">SOCIÉTÉ</h2><button id="world-close" aria-label="Fermer">✕</button></div>
-      <div id="world-tabs"><button data-wtab="map" class="on">MONDE</button><button data-wtab="staff">ÉQUIPE</button><button data-wtab="mkt">MARKETING</button><button data-wtab="buy">RACHATS</button></div>
+      <div id="world-tabs"><button data-wtab="map" class="on">MONDE</button><button data-wtab="staff">ÉQUIPE</button><button data-wtab="mkt">MARKETING</button><button data-wtab="list">SITES</button><button data-wtab="buy">RACHATS</button></div>
       <div id="world-sum"></div>
       <canvas id="world-map"></canvas>
       <div id="world-body"></div>
@@ -75,7 +76,7 @@ Le jeu se sauvegarde tout seul, et ton usine continue de tourner quand il est fe
     </div>
   </div>
 
-  <script src="game.js?v=55"></script>
+  <script src="game.js?v=56"></script>
   <script>
     if ('serviceWorker' in navigator) {
       // Quand une nouvelle version du jeu est installée, on recharge une fois pour l'utiliser en entier
