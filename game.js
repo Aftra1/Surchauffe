@@ -2747,15 +2747,7 @@ function loop(now) {
   requestAnimationFrame(loop);
 }
 
-new ResizeObserver(resize).observe(document.getElementById('stage'));
-resize();
-const savedAt = load();
-if (savedAt) { S.running = true; startCatchup((Date.now() - savedAt) / 1000); }
-else { newGame(); S.running = false; $('overlay').classList.remove('hidden');
-  if (OLD_SAVE) { $('ov-title').textContent = 'GROSSE MISE À JOUR'; $('ov-text').textContent = 'SURCHAUFFE devient CLOUD EMPIRE !\n\nPars d\'un garage et deviens un géant mondial : rangs d\'entreprise, datacenters sur la carte du monde, employés, campagnes marketing, rachats de concurrents… jusqu\'à des millions de clients.\n\nTout le monde repart de zéro avec cette version.'; }
-  if (!META.company) { $('ov-name').hidden = false; $('ov-btn').textContent = 'CRÉER MON ENTREPRISE'; } }
-S.thermal = false;
-requestAnimationFrame(loop);
+// (le démarrage est tout en bas du fichier, après les extensions)
 
 // =====================================================================================
 // ===================== EXTENSIONS (lots de la liste des 200 améliorations) =====================
@@ -3088,3 +3080,14 @@ $('menu-body').addEventListener('click', e => {
   else { contracts().splice(contracts().indexOf(K), 1); S.banner = { txt: `${K.name} REFUSE DE NÉGOCIER ET S'EN VA`, life: 3, bad: true }; }
   save(); renderMenu();
 });
+
+// ===================== DÉMARRAGE =====================
+new ResizeObserver(resize).observe(document.getElementById('stage'));
+resize();
+const savedAt = load();
+if (savedAt) { S.running = true; startCatchup((Date.now() - savedAt) / 1000); }
+else { newGame(); S.running = false; $('overlay').classList.remove('hidden');
+  if (OLD_SAVE) { $('ov-title').textContent = 'GROSSE MISE À JOUR'; $('ov-text').textContent = 'SURCHAUFFE devient CLOUD EMPIRE !\n\nPars d\'un garage et deviens un géant mondial : rangs d\'entreprise, datacenters sur la carte du monde, employés, campagnes marketing, rachats de concurrents… jusqu\'à des millions de clients.\n\nTout le monde repart de zéro avec cette version.'; }
+  if (!META.company) { $('ov-name').hidden = false; $('ov-btn').textContent = 'CRÉER MON ENTREPRISE'; } }
+S.thermal = false;
+requestAnimationFrame(loop);
