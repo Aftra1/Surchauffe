@@ -2,7 +2,7 @@
 
 *(anciennement SURCHAUFFE)*
 
-Jeu mobile (site web installable) : tu es l'admin de nuit d'une salle serveur. Fais passer les requêtes sans tout faire cramer.
+Jeu mobile (site web installable) : tu es le gérant d'UN datacenter. Pars d'un garage avec 4 serveurs et agrandis ta salle jusqu'au grand hall de 32 serveurs pour devenir le datacenter n° 1. Pensé pour être compris sans rien connaître à l'informatique (bouton « C'EST QUOI ? » et lexique).
 
 ## Jouer sur ton téléphone
 1. Ouvre le lien GitHub Pages du dépôt dans Chrome (Android) ou Safari (iPhone).
@@ -13,6 +13,7 @@ Jeu mobile (site web installable) : tu es l'admin de nuit d'une salle serveur. F
 Settings → Pages → Source : *Deploy from a branch* → `main` / `(root)` → Save.
 
 ## Avancement
+- [x] **Refonte « un seul datacenter »** — plus de carte du monde : ta salle grandit en 5 étapes (garage 4 → 8 → aile droite 12 → 18 → grand hall 32 serveurs), câbles par chemin de câbles le long du mur, écran Gestion (bureau avec conseils, équipe, clients, chantiers du bâtiment), événements dans ta salle, rangs jusqu'à « Datacenter n° 1 », lexique et bouton « C'EST QUOI ? », tutoriel réécrit, tout le monde repart de zéro
 - [x] **200 améliorations** (10 lots) — salle QG (outils, ARM, stockage froid, sol surélevé, 2e salle), sites (spécialités, énergie verte, sécurité, risques locaux, ville secrète, onglet SITES, zoom de la carte), onglet $ (finances, coffre du jour, placement, emprunt, marché), clients (grands comptes, gouvernement, campagnes régionales, fidélité, guerre des prix, Black Friday et Noël), équipe (moral, formation, directeurs, PDG, conseil, pilote automatique), 14 événements mondiaux avec choix, confort téléphone et PC (barre du bas, recherche, pastilles, raccourcis, sélection multiple), sons et ambiance, progression (Empire galactique, prestige, vente de l'entreprise, scénarios, collection, série de jours, score, code ami, informatique quantique)
 - [x] **Fin de partie** — au rang Géant du cloud : 5 nouvelles villes (Dubaï, Johannesburg, Séoul, Toronto, Stockholm) et la région Afrique et Moyen-Orient, baies Gen 2 et Gen 3 (capacité ×2 par datacenter), 3 mégaprojets (câble sous-marin, satellites, datacenter polaire) ; écran de fin à 10 millions de clients (Empire mondial, vers 4 jours de jeu) ; hors ligne, la salle ne fait plus baisser la satisfaction
 - [x] **Grosse mise à jour « Cloud Empire »** (tout le monde repart de zéro) — rangs Garage → Empire mondial, valorisation, écran Société (bouton globe) : datacenters sur la carte du monde (10 villes, 5 régions, heures de pointe décalées, baies, refroidissement, managers, crises), employés, campagnes marketing, rachats de concurrents ; plus de bourse (boutique de bonus par rang) ; 1 million de clients en ~2 jours de jeu

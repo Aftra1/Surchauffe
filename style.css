@@ -260,7 +260,7 @@ table.ranks th { text-align: left; color: var(--text-dim); font-weight: 600; pad
 table.ranks td { padding: 5px 3px; border-top: 1px solid #1B2648; } table.ranks td small { display: block; color: var(--text-dim); font-size: 9.5px; }
 
 /* Écran Société */
-#world-tabs { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; margin-bottom: 8px; }
+#world-tabs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; margin-bottom: 8px; }
 #world-tabs button { font: inherit; font-size: 9px; font-weight: 800; letter-spacing: .2px; color: var(--text-dim); background: var(--bay-empty); border: 1px solid #1B2648; border-radius: 8px; padding: 9px 2px; }
 #world-tabs button.on { color: var(--room-bg); background: var(--accent-violet); border-color: var(--accent-violet); }
 #world-sum { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 8px; }
